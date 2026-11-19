@@ -1,0 +1,21 @@
+[project]
+name = "gitstitch"
+version = "0.1.0"
+description = "Merge gitignore and gitattributes templates from upstream sources into your own projects."
+readme = "README.md"
+authors = [
+    { name = "scottforge" }
+]
+requires-python = ">=3.14"
+dependencies = []
+
+[project.scripts]
+gitstitch = "gitstitch:main"
+
+[build-system]
+requires = ["uv_build>=0.13.7,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+]
