@@ -18,4 +18,70 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "prek>=0.5.11",
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "ruff>=0.17.5",
+    "ty>=0.0.107",
 ]
+
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+show_missing = true
+
+[tool.pytest.ini_options]
+xfail_strict = true
+testpaths = [
+    "tests/unit",
+    "tests/integration",
+]
+addopts = [
+    "--strict-config",
+    "--strict-markers",
+    "--import-mode=importlib",
+    "-ra",
+]
+
+[tool.ruff]
+line-length = 100
+preview = true
+
+[tool.ruff.format]
+line-ending = "auto"
+
+[tool.ruff.lint]
+select = [
+    "correctness",
+    "suspicious",
+    "complexity",
+    "performance",
+    "style",
+    "security",
+    "formatting",
+    "pedantic",
+    "restriction",
+]
+ignore = [
+    "incorrect-blank-line-before-class",  # Conflicts with blank-line-before-class
+    "missing-blank-line-after-last-section",
+    "missing-copyright-notice",
+    "missing-trailing-comma",
+    "multi-line-summary-second-line",  # Conflicts with multi-line-summary-first-line
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = [
+    "ARG",
+    "assert",
+    "FBT",
+    "undocumented-public-function",
+    "undocumented-public-method",
+]
+"tests/integration/**/*.py" = [
+    "security",
+]
+
+[tool.ty.terminal]
+error-on-warning = true
