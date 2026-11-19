@@ -1,0 +1,27 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 4
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[{*.json,*.jsonc,*.yaml,*.yml}]
+indent_size = 2
+
+[{*.md,*.mdx}]
+trim_trailing_whitespace = false
+
+[{*.bat,*.cmd,*.ps1,*.csv}]
+end_of_line = crlf
+
+[{Makefile,makefile,GNUmakefile,*.mk}]
+indent_style = tab
+
+[*.patch]
+charset = unset
+end_of_line = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
