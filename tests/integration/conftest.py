@@ -123,6 +123,13 @@ def workspace(tmp_path: Path) -> Workspace:
     init_repo(env, attrs_origin, "Python.gitattributes", b"*.py text\n")
     git(env, tmp_path, "clone", "--no-local", attrs_origin.as_uri(), str(attrs))
     attrs_pin = git(env, attrs, "rev-parse", "HEAD").stdout.strip()
+    env.update(
+        GIT_CONFIG_COUNT="2",
+        GIT_CONFIG_KEY_0=f"url.{ignore_origin.as_uri()}.insteadOf",
+        GIT_CONFIG_VALUE_0="https://github.com/github/gitignore.git",
+        GIT_CONFIG_KEY_1=f"url.{attrs_origin.as_uri()}.insteadOf",
+        GIT_CONFIG_VALUE_1="https://github.com/gitattributes/gitattributes.git",
+    )
 
     target = tmp_path / "demo"
     init_repo(env, target, "README.md", b"Fixture project\n")
