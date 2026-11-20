@@ -22,6 +22,8 @@ class SectionConfig:
     path: str | None
     text: str | None
     overrides: tuple[tuple[str, str | None], ...]
+    blank_lines_before: int = 2
+    insertions: tuple[tuple[int, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,6 +33,7 @@ class Output:
     header: str
     tail: str
     sections: tuple[SectionConfig, ...]
+    header_style: str = "open"
 
 
 @dataclass(frozen=True, slots=True)
@@ -50,6 +53,7 @@ class Manifest:
 
 
 _OUTPUTS = {"gitignore", "gitattributes"}
+_MAX_BLANK_LINES = 1000
 _HEX_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 type _Table = dict[str, object]
 
@@ -114,27 +118,35 @@ def load_manifest(path: Path) -> Manifest:
 
 def _parse_output(raw: object, where: str) -> Output:
     table = _table(raw, where)
-    _keys(table, {"header", "tail", "sections"}, where)
+    _keys(table, {"header", "header_style", "tail", "blank_lines_before", "sections"}, where)
     header = _string(table.get("header", ""), f"{where}.header")
+    header_style_key = f"{where}.header_style"
+    header_style = _string(table.get("header_style", "open"), header_style_key)
+    if header_style not in {"open", "closed"}:
+        raise ManifestError(header_style_key, "expected 'open' or 'closed'")
     tail = _string(table.get("tail", ""), f"{where}.tail")
+    spacing_key = f"{where}.blank_lines_before"
+    spacing = _blank_lines_before(table.get("blank_lines_before", 2), spacing_key)
     raw_sections = table.get("sections", [])
     if not isinstance(raw_sections, list):
         location = f"{where}.sections"
         raise ManifestError(location, "expected an array of tables")
     sections = tuple(
-        _parse_section(item, f"{where}.sections[{index}]")
+        _parse_section(item, f"{where}.sections[{index}]", spacing)
         for index, item in enumerate(raw_sections)
     )
-    return Output(header, tail, sections)
+    return Output(header, tail, sections, header_style)
 
 
-def _parse_section(raw: object, where: str) -> SectionConfig:
+def _parse_section(raw: object, where: str, default_spacing: int) -> SectionConfig:
     table = _table(raw, where)
-    _keys(table, {"heading", "path", "text", "remove", "replace"}, where)
-    heading_key = f"{where}.heading"
-    heading = _string(table.get("heading"), heading_key)
-    if not heading.strip() or "\n" in heading or "\r" in heading:
-        raise ManifestError(heading_key, "expected a nonempty single line")
+    _keys(
+        table,
+        {"header", "heading", "blank_lines_before", "path", "text", "remove", "replace", "insert"},
+        where,
+    )
+    if "header" in table and "heading" in table:
+        raise ManifestError(where, "cannot combine header and heading")
     has_path, has_text = "path" in table, "text" in table
     if has_path == has_text:
         raise ManifestError(where, "define exactly one of path or text")
@@ -143,9 +155,23 @@ def _parse_section(raw: object, where: str) -> SectionConfig:
         if has_path
         else None
     )
+    header_key = "heading" if "heading" in table else "header"
+    default_header = PurePosixPath(section_path).stem if section_path is not None else ""
+    heading = _single_line(table.get(header_key, default_header), f"{where}.{header_key}")
+    spacing_key = f"{where}.blank_lines_before"
+    spacing = _blank_lines_before(table.get("blank_lines_before", default_spacing), spacing_key)
     text = _string(table["text"], f"{where}.text") if has_text else None
+    insert_key = f"{where}.insert"
+    if has_text and "insert" in table:
+        raise ManifestError(insert_key, "inline text cannot have insertions")
     if has_text and ("remove" in table or "replace" in table):
         raise ManifestError(where, "inline text cannot have overrides")
+    overrides = _parse_overrides(table, where)
+    insertions = _parse_insertions(table.get("insert", []), insert_key)
+    return SectionConfig(heading, section_path, text, overrides, spacing, insertions)
+
+
+def _parse_overrides(table: _Table, where: str) -> tuple[tuple[str, str | None], ...]:
     overrides: list[tuple[str, str | None]] = []
     remove = table.get("remove", [])
     if not isinstance(remove, list):
@@ -159,7 +185,21 @@ def _parse_section(raw: object, where: str) -> SectionConfig:
             _single_line(target, f"{where}.replace key"),
             _single_line(value, f"{where}.replace.{target}"),
         ))
-    return SectionConfig(heading, section_path, text, tuple(overrides))
+    return tuple(overrides)
+
+
+def _parse_insertions(raw: object, where: str) -> tuple[tuple[int, str], ...]:
+    if not isinstance(raw, list):
+        raise ManifestError(where, "expected an array of tables")
+    insertions: list[tuple[int, str]] = []
+    for index, item in enumerate(raw):
+        location = f"{where}[{index}]"
+        entry = _table(item, location)
+        _keys(entry, {"after", "text"}, location)
+        after = _integer(entry.get("after"), f"{location}.after", 1)
+        text = _string(entry.get("text"), f"{location}.text")
+        insertions.append((after, text))
+    return tuple(insertions)
 
 
 def _safe_repo_path(value: str, where: str) -> str:
@@ -210,3 +250,16 @@ def _single_line(value: object, where: str) -> str:
     if "\n" in text or "\r" in text:
         raise ManifestError(where, "expected a single line")
     return text
+
+
+def _integer(value: object, where: str, minimum: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < minimum:
+        raise ManifestError(where, f"expected an integer greater than or equal to {minimum}")
+    return value
+
+
+def _blank_lines_before(value: object, where: str) -> int:
+    spacing = _integer(value, where, 0)
+    if spacing > _MAX_BLANK_LINES:
+        raise ManifestError(where, f"expected at most {_MAX_BLANK_LINES} blank lines")
+    return spacing

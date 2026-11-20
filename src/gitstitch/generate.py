@@ -72,7 +72,17 @@ def _render(manifest: Manifest, project: str, filename: str, output: Output) -> 
             except UnicodeDecodeError as error:
                 message = f"{section.heading}: {section.path}: upstream file is not UTF-8"
                 raise ValueError(message) from error
-        sections.append(Section(section.heading, text, section.path, section.overrides))
+        sections.append(
+            Section(
+                heading=section.heading,
+                text=text,
+                upstream_path=section.path,
+                overrides=section.overrides,
+                blank_lines_before=section.blank_lines_before,
+                insertions=section.insertions,
+                header_style=output.header_style,
+            )
+        )
     return render_output(
         project=project,
         output=filename,
