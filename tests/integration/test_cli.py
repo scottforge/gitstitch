@@ -2,6 +2,7 @@
 
 import os
 import re
+import tomllib
 from textwrap import dedent
 from typing import TYPE_CHECKING
 
@@ -33,6 +34,11 @@ def configure_ignore(workspace: Workspace, config: str) -> None:
     prefix, output_table, _ = manifest.partition("[projects.demo.gitignore]\n")
     assert output_table
     workspace.manifest.write_text(prefix + output_table + dedent(config), encoding="utf-8")
+
+
+def track_latest_ignore(workspace: Workspace) -> None:
+    manifest = workspace.manifest.read_text(encoding="utf-8")
+    workspace.manifest.write_text(manifest.replace(workspace.pin, "latest"), encoding="utf-8")
 
 
 @pytest.mark.parametrize("explicit_manifest", [True, False], ids=["explicit", "default"])
@@ -349,6 +355,9 @@ def test_sync_fetches_and_reports_candidate_without_updating_pin_or_checkout(
     status = workspace.git(workspace.source, "status", "--porcelain").stdout
     head_ref = workspace.git(workspace.source, "symbolic-ref", "HEAD").stdout
     manifest = workspace.manifest.read_bytes()
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    lock.write_bytes(b"previous lock\n")
+    os.utime(lock, ns=(0, 0))
 
     result = workspace.run("sync")
 
@@ -356,8 +365,158 @@ def test_sync_fetches_and_reports_candidate_without_updating_pin_or_checkout(
     assert candidate in result.stdout, result
     workspace.git(workspace.source, "cat-file", "-e", f"{candidate}^{{commit}}")
     assert workspace.manifest.read_bytes() == manifest
+    assert lock.read_bytes() == b"previous lock\n"
+    assert lock.stat().st_mtime_ns == 0
     assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
     assert workspace.git(workspace.source, "symbolic-ref", "HEAD").stdout == head_ref
     assert workspace.git(workspace.source, "status", "--porcelain").stdout == status
     assert template.read_bytes() == b"local-edit\n"
     assert not (workspace.target / ".gitignore").exists()
+
+
+@pytest.mark.parametrize("filename", ["gitstitch.toml", "custom.toml"])
+def test_sync_locks_only_latest_sources(workspace: Workspace, filename: str) -> None:
+    track_latest_ignore(workspace)
+    manifest = workspace.manifest.rename(workspace.manifest.with_name(filename))
+    original = manifest.read_bytes()
+    candidate = advance_ignore_remote(workspace)
+    template = workspace.source / "Python.gitignore"
+    template.write_bytes(b"local-edit\n")
+    lock = manifest.with_name(f"{filename}.lock")
+    if filename == "gitstitch.toml":
+        result = workspace.invoke(manifest.parent, "sync")
+    else:
+        result = workspace.invoke(workspace.cwd, "--manifest", str(manifest), "sync")
+
+    assert result.returncode == 0, result
+    assert f"gitignore: {candidate}" in result.stdout.splitlines()
+    assert "gitattributes: " in result.stdout
+    assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
+        "sources": {"gitignore": {"pin": candidate}}
+    }
+    assert manifest.read_bytes() == original
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+    assert template.read_bytes() == b"local-edit\n"
+    assert not (workspace.target / ".gitignore").exists()
+
+
+def test_generate_and_check_keep_using_saved_pin_until_sync(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+    assert workspace.run("sync").returncode == 0
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    saved = lock.read_bytes()
+    output = workspace.target / ".gitignore"
+    candidate = advance_ignore_remote(workspace)
+
+    generated = workspace.run("generate", "demo", "--write")
+
+    assert generated.returncode == 0, generated
+    assert output.read_bytes() == GENERATED
+    assert_candidate_not_fetched(workspace, candidate)
+    workspace.git(workspace.source, "fetch", "origin", "HEAD")
+    checked = workspace.run("check", "demo")
+    assert checked.returncode == 0, checked
+    assert lock.read_bytes() == saved
+
+    synced = workspace.run("sync")
+    assert synced.returncode == 0, synced
+    assert (
+        tomllib.loads(lock.read_text(encoding="utf-8"))["sources"]["gitignore"]["pin"] == candidate
+    )
+    assert output.read_bytes() == GENERATED
+    checked = workspace.run("check", "demo")
+    assert checked.returncode == 1, checked
+    assert "+updated-rule" in checked.stdout.splitlines(), checked
+
+
+def test_latest_pin_survives_git_prune_in_existing_checkout(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+    candidate = advance_ignore_remote(workspace)
+
+    synced = workspace.run("sync")
+
+    assert synced.returncode == 0, synced
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
+        "sources": {"gitignore": {"pin": candidate}}
+    }
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+    workspace.git(workspace.source, "reflog", "expire", "--expire=now", "--all")
+    workspace.git(workspace.source, "gc", "--prune=now")
+
+    generated = workspace.run("generate", "demo", "--write")
+    assert generated.returncode == 0, generated
+    assert (workspace.target / ".gitignore").read_bytes() == b"### Upstream\nupdated-rule\n"
+    checked = workspace.run("check", "demo")
+    assert checked.returncode == 0, checked
+
+
+def test_missing_latest_pin_errors_only_for_backed_sections(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode == 1, result
+    assert "sources.gitignore" in result.stderr, result
+    assert "run gitstitch sync" in result.stderr, result
+    assert not (workspace.target / ".gitignore").exists()
+
+    configure_ignore(workspace, "sections = [{ text = 'local-rule' }]\n")
+    result = workspace.run("generate", "demo", "--write")
+    assert result.returncode == 0, result
+    assert (workspace.target / ".gitignore").read_bytes() == b"local-rule\n"
+    assert not workspace.manifest.with_suffix(".toml.lock").exists()
+
+
+@pytest.mark.parametrize("content", ["[broken\n", "[sources.gitignore]\npin = 'HEAD'\n"])
+def test_generate_rejects_invalid_lock_that_sync_can_repair(
+    workspace: Workspace, content: str
+) -> None:
+    track_latest_ignore(workspace)
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    lock.write_text(content, encoding="utf-8")
+
+    result = workspace.run("generate", "demo", "--write")
+    assert result.returncode == 1, result
+    assert lock.name in result.stderr, result
+    assert lock.read_text(encoding="utf-8") == content
+    assert not (workspace.target / ".gitignore").exists()
+
+    result = workspace.run("sync")
+    assert result.returncode == 0, result
+    assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
+        "sources": {"gitignore": {"pin": workspace.pin}}
+    }
+
+
+def test_sync_preserves_previous_lock_when_later_fetch_fails(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+    result = workspace.run("sync")
+    assert result.returncode == 0, result
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    previous = lock.read_bytes()
+    candidate = advance_ignore_remote(workspace)
+    origin = workspace.source.parent / "attributes origin"
+    origin.rename(origin.with_name("unavailable attributes origin"))
+
+    result = workspace.run("sync")
+
+    assert result.returncode == 1, result
+    assert "gitattributes" in result.stderr, result
+    workspace.git(workspace.source, "cat-file", "-e", f"{candidate}^{{commit}}")
+    assert lock.read_bytes() == previous
+
+
+def test_sync_refuses_to_replace_a_lock_symlink(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    original = workspace.manifest.read_bytes()
+    lock.symlink_to(workspace.manifest)
+
+    result = workspace.run("sync")
+
+    assert result.returncode == 1, result
+    assert lock.name in result.stderr, result
+    assert "regular" in result.stderr, result
+    assert lock.is_symlink()
+    assert workspace.manifest.read_bytes() == original
