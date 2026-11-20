@@ -1,6 +1,8 @@
 """Exercise the command-line interface against temporary Git repositories."""
 
 import os
+import re
+from textwrap import dedent
 from typing import TYPE_CHECKING
 
 import pytest
@@ -26,6 +28,13 @@ def advance_ignore_remote(workspace: Workspace) -> str:
     return candidate
 
 
+def configure_ignore(workspace: Workspace, config: str) -> None:
+    manifest = workspace.manifest.read_text(encoding="utf-8")
+    prefix, output_table, _ = manifest.partition("[projects.demo.gitignore]\n")
+    assert output_table
+    workspace.manifest.write_text(prefix + output_table + dedent(config), encoding="utf-8")
+
+
 @pytest.mark.parametrize("explicit_manifest", [True, False], ids=["explicit", "default"])
 def test_generate_previews_diff_without_writing(
     workspace: Workspace, explicit_manifest: bool
@@ -43,6 +52,192 @@ def test_generate_previews_diff_without_writing(
     assert ".gitignore" in result.stdout, result
     assert {"-legacy-rule", "+### Upstream", "+*.pyc"} <= set(result.stdout.splitlines()), result
     assert output.read_bytes() == original
+    assert not (workspace.target / ".gitignore.bak").exists()
+
+
+def test_generate_uses_default_section_headers_and_spacing(workspace: Workspace) -> None:
+    template = workspace.source / "Global/Backup.gitignore"
+    template.parent.mkdir()
+    template.write_bytes(b"*.bak\n")
+    workspace.git(workspace.source, "add", "--", "Global/Backup.gitignore")
+    workspace.git(workspace.source, "commit", "-m", "Add backup template")
+    pin = workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip()
+    manifest = workspace.manifest.read_text(encoding="utf-8")
+    workspace.manifest.write_text(manifest.replace(workspace.pin, pin), encoding="utf-8")
+    configure_ignore(
+        workspace,
+        """\
+        sections = [
+            { path = 'Global/Backup.gitignore' },
+            { text = 'local-cache/' },
+        ]
+        """,
+    )
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode == 0, result
+    expected = b"### Backup\n*.bak\n\n\nlocal-cache/\n"
+    assert (workspace.target / ".gitignore").read_bytes() == expected
+
+
+def test_generate_applies_section_header_style_and_spacing(workspace: Workspace) -> None:
+    configure_ignore(
+        workspace,
+        """\
+        header_style = 'closed'
+        tail = 'tail-rule'
+        sections = [
+            { header = 'Python rules', path = 'Python.gitignore', blank_lines_before = 3 },
+            { header = '', text = 'local-cache/', blank_lines_before = 0 },
+            { heading = 'Build output', text = 'dist/', blank_lines_before = 1 },
+        ]
+        """,
+    )
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode == 0, result
+    assert (workspace.target / ".gitignore").read_bytes() == (
+        b"### Python rules ###\n*.pyc\nlocal-cache/\n\n### Build output ###\ndist/\n\n\ntail-rule\n"
+    )
+
+
+def test_generate_inherits_gitattributes_output_spacing(workspace: Workspace) -> None:
+    with workspace.manifest.open("a", encoding="utf-8") as manifest:
+        manifest.write(
+            dedent("""
+            [projects.demo.gitattributes]
+            blank_lines_before = 1
+            tail = '# End'
+            sections = [
+                { text = '*.py text' },
+                { text = '*.sh text eol=lf' },
+                { text = '*.png binary', blank_lines_before = 0 },
+            ]
+            """)
+        )
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode == 0, result
+    assert (workspace.target / ".gitattributes").read_bytes() == (
+        b"*.py text\n\n*.sh text eol=lf\n*.png binary\n\n\n# End\n"
+    )
+
+
+def test_generate_inserts_after_original_lines_in_manifest_order(workspace: Workspace) -> None:
+    (workspace.source / "Python.gitignore").write_bytes(b"# comment\n\n*.pyc\nlast-rule\n")
+    workspace.git(workspace.source, "commit", "-am", "Add insertion anchors")
+    pin = workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip()
+    manifest = workspace.manifest.read_text(encoding="utf-8")
+    workspace.manifest.write_text(manifest.replace(workspace.pin, pin), encoding="utf-8")
+    configure_ignore(
+        workspace,
+        r"""
+        [[projects.demo.gitignore.sections]]
+        heading = 'Upstream'
+        path = 'Python.gitignore'
+        remove = ['# comment']
+        replace = { '*.pyc' = '*.pyo' }
+        insert = [
+            { after = 3, text = 'after-replacement' },
+            { after = 1, text = 'after-removal' },
+            { after = 2, text = "after-blank\nextra-rule\r\n" },
+            { after = 2, text = '' },
+            { after = 2, text = 'same-anchor' },
+        ]
+        """,
+    )
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode == 0, result
+    assert (workspace.target / ".gitignore").read_bytes() == (
+        b"### Upstream\nafter-removal\n\nafter-blank\nextra-rule\nsame-anchor\n"
+        b"*.pyo\nafter-replacement\nlast-rule\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("config", "field"),
+    [
+        pytest.param("header_style = 'boxed'", "header_style", id="invalid-header-style"),
+        pytest.param(
+            "sections = [{ heading = 'Old', header = 'New', text = 'rule' }]",
+            "header",
+            id="conflicting-headers",
+        ),
+        pytest.param(
+            r'sections = [{ header = "a\nb", text = "rule" }]', "header", id="multiline-header"
+        ),
+        pytest.param(
+            "sections = [{ heading = 'Inline', text = 'rule', blank_lines_before = -1 }]",
+            "blank_lines_before",
+            id="negative-spacing",
+        ),
+        pytest.param(
+            "sections = [{ text = 'first' }, { text = 'second', "
+            "blank_lines_before = 9223372036854775807 }]",
+            "blank_lines_before",
+            id="oversized-spacing",
+        ),
+        pytest.param(
+            "sections = [{ heading = 'Inline', text = 'rule', blank_lines_before = true }]",
+            "blank_lines_before",
+            id="boolean-spacing",
+        ),
+        pytest.param(
+            "sections = [{ heading = 'Inline', text = 'rule', "
+            "insert = [{ after = 1, text = 'x' }] }]",
+            "insert",
+            id="inline-insert",
+        ),
+        pytest.param(
+            "sections = [{ heading = 'Upstream', path = 'Python.gitignore', "
+            "insert = [{ after = 0, text = 'x' }] }]",
+            "after",
+            id="zero-anchor",
+        ),
+    ],
+)
+def test_generate_rejects_invalid_section_config(
+    workspace: Workspace, config: str, field: str
+) -> None:
+    configure_ignore(workspace, config + "\n")
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode != 0, result
+    diagnostic = f"{result.stdout}\n{result.stderr}"
+    assert field in diagnostic, result
+    assert "unknown key" not in diagnostic.lower(), result
+    assert "Traceback" not in diagnostic, result
+    assert not (workspace.target / ".gitignore").exists()
+    assert not (workspace.target / ".gitignore.bak").exists()
+
+
+def test_generate_rejects_insert_past_last_original_line(workspace: Workspace) -> None:
+    configure_ignore(
+        workspace,
+        """\
+        [[projects.demo.gitignore.sections]]
+        heading = 'Upstream'
+        path = 'Python.gitignore'
+        insert = [{ after = 2, text = 'extra-rule' }]
+        """,
+    )
+    output = workspace.target / ".gitignore"
+    output.write_bytes(GENERATED)
+
+    result = workspace.run("generate", "demo", "--write")
+
+    assert result.returncode != 0, result
+    diagnostic = f"{result.stdout}\n{result.stderr}"
+    for detail in ("demo", ".gitignore", "Upstream", "Python.gitignore"):
+        assert detail in diagnostic, result
+    assert re.search(r"\b2\b", diagnostic), result
+    assert output.read_bytes() == GENERATED
     assert not (workspace.target / ".gitignore.bak").exists()
 
 
