@@ -1,0 +1,212 @@
+"""Load and validate Gitstitch's TOML manifest."""
+
+import re
+import tomllib
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+
+@dataclass(frozen=True, slots=True)
+class Source:
+    """A pinned upstream repository checkout."""
+
+    checkout: Path
+    commit: str
+
+
+@dataclass(frozen=True, slots=True)
+class SectionConfig:
+    """A configured upstream or inline section."""
+
+    heading: str
+    path: str | None
+    text: str | None
+    overrides: tuple[tuple[str, str | None], ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Output:
+    """Configuration for one generated dotfile."""
+
+    header: str
+    tail: str
+    sections: tuple[SectionConfig, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class Project:
+    """A project directory and its configured outputs."""
+
+    path: Path
+    outputs: dict[str, Output]
+
+
+@dataclass(frozen=True, slots=True)
+class Manifest:
+    """Validated manifest configuration."""
+
+    sources: dict[str, Source]
+    projects: dict[str, Project]
+
+
+_OUTPUTS = {"gitignore", "gitattributes"}
+_HEX_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
+type _Table = dict[str, object]
+
+
+class ManifestError(ValueError):
+    """A manifest is unreadable or violates the configuration schema."""
+
+    def __init__(self, location: str, detail: str) -> None:
+        """Identify the invalid manifest field or file."""
+        super().__init__(f"{location}: {detail}")
+
+
+def load_manifest(path: Path) -> Manifest:
+    """Load a manifest, resolving configured directories from its location.
+
+    Returns:
+        The validated manifest.
+
+    Raises:
+        ManifestError: If the file or manifest schema is invalid.
+    """
+    manifest_path = Path(path).resolve()
+    try:
+        with manifest_path.open("rb") as stream:
+            data = tomllib.load(stream)
+    except (OSError, tomllib.TOMLDecodeError) as error:
+        raise ManifestError(str(manifest_path), str(error)) from error
+    root = _table(data, "manifest")
+    _keys(root, {"sources", "projects"}, "manifest")
+
+    sources: dict[str, Source] = {}
+    raw_sources = _table(root.get("sources", {}), "sources")
+    _keys(raw_sources, _OUTPUTS, "sources")
+    for name, raw in raw_sources.items():
+        entry = _table(raw, f"sources.{name}")
+        _keys(entry, {"checkout", "commit"}, f"sources.{name}")
+        checkout = _string(entry.get("checkout", f"../{name}"), f"sources.{name}.checkout")
+        commit_key = f"sources.{name}.commit"
+        commit = _string(entry.get("commit"), commit_key)
+        if not _HEX_COMMIT.fullmatch(commit):
+            raise ManifestError(commit_key, "expected a full hex commit ID")
+        sources[name] = Source(
+            _resolve(manifest_path.parent, checkout, f"sources.{name}.checkout"), commit
+        )
+
+    projects: dict[str, Project] = {}
+    for name, raw in _named_tables(root.get("projects", {}), "projects").items():
+        entry = _table(raw, f"projects.{name}")
+        _keys(entry, {"path", *_OUTPUTS}, f"projects.{name}")
+        project_path = _resolve(
+            manifest_path.parent,
+            _string(entry.get("path"), f"projects.{name}.path"),
+            f"projects.{name}.path",
+        )
+        outputs: dict[str, Output] = {}
+        for key in entry:
+            if key in _OUTPUTS:
+                outputs[f".{key}"] = _parse_output(entry[key], f"projects.{name}.{key}")
+        projects[name] = Project(project_path, outputs)
+    return Manifest(sources, projects)
+
+
+def _parse_output(raw: object, where: str) -> Output:
+    table = _table(raw, where)
+    _keys(table, {"header", "tail", "sections"}, where)
+    header = _string(table.get("header", ""), f"{where}.header")
+    tail = _string(table.get("tail", ""), f"{where}.tail")
+    raw_sections = table.get("sections", [])
+    if not isinstance(raw_sections, list):
+        location = f"{where}.sections"
+        raise ManifestError(location, "expected an array of tables")
+    sections = tuple(
+        _parse_section(item, f"{where}.sections[{index}]")
+        for index, item in enumerate(raw_sections)
+    )
+    return Output(header, tail, sections)
+
+
+def _parse_section(raw: object, where: str) -> SectionConfig:
+    table = _table(raw, where)
+    _keys(table, {"heading", "path", "text", "remove", "replace"}, where)
+    heading_key = f"{where}.heading"
+    heading = _string(table.get("heading"), heading_key)
+    if not heading.strip() or "\n" in heading or "\r" in heading:
+        raise ManifestError(heading_key, "expected a nonempty single line")
+    has_path, has_text = "path" in table, "text" in table
+    if has_path == has_text:
+        raise ManifestError(where, "define exactly one of path or text")
+    section_path = (
+        _safe_repo_path(_string(table["path"], f"{where}.path"), f"{where}.path")
+        if has_path
+        else None
+    )
+    text = _string(table["text"], f"{where}.text") if has_text else None
+    if has_text and ("remove" in table or "replace" in table):
+        raise ManifestError(where, "inline text cannot have overrides")
+    overrides: list[tuple[str, str | None]] = []
+    remove = table.get("remove", [])
+    if not isinstance(remove, list):
+        location = f"{where}.remove"
+        raise ManifestError(location, "expected an array of strings")
+    for index, target in enumerate(remove):
+        overrides.append((_single_line(target, f"{where}.remove[{index}]"), None))
+    replace = table.get("replace", {})
+    for target, value in _table(replace, f"{where}.replace").items():
+        overrides.append((
+            _single_line(target, f"{where}.replace key"),
+            _single_line(value, f"{where}.replace.{target}"),
+        ))
+    return SectionConfig(heading, section_path, text, tuple(overrides))
+
+
+def _safe_repo_path(value: str, where: str) -> str:
+    path = PurePosixPath(value)
+    if (
+        path.is_absolute()
+        or "\\" in value
+        or "\x00" in value
+        or any(part in {"", ".", ".."} for part in value.split("/"))
+    ):
+        raise ManifestError(where, "expected a safe repository-relative path")
+    return value
+
+
+def _resolve(base: Path, value: str, where: str) -> Path:
+    if not value or "\x00" in value:
+        raise ManifestError(where, "expected a nonempty path without NUL")
+    return (base / value).resolve()
+
+
+def _table(value: object, where: str) -> _Table:
+    if not isinstance(value, dict):
+        raise ManifestError(where, "expected a table")
+    return value
+
+
+def _named_tables(value: object, where: str) -> dict[str, object]:
+    table = _table(value, where)
+    if any(not name or not isinstance(name, str) for name in table):
+        raise ManifestError(where, "names must be nonempty strings")
+    return table
+
+
+def _keys(table: _Table, allowed: set[str], where: str) -> None:
+    unknown = table.keys() - allowed
+    if unknown:
+        raise ManifestError(where, f"unknown key(s): {', '.join(sorted(unknown))}")
+
+
+def _string(value: object, where: str) -> str:
+    if not isinstance(value, str):
+        raise ManifestError(where, "expected a string")
+    return value
+
+
+def _single_line(value: object, where: str) -> str:
+    text = _string(value, where)
+    if "\n" in text or "\r" in text:
+        raise ManifestError(where, "expected a single line")
+    return text
