@@ -4,6 +4,10 @@ import re
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 
 @dataclass(frozen=True, slots=True)
@@ -56,6 +60,7 @@ _OUTPUTS = {"gitignore", "gitattributes"}
 _MAX_BLANK_LINES = 1000
 _HEX_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 type _Table = dict[str, object]
+type _OutputTables = dict[str, _Table]
 
 
 class ManifestError(ValueError):
@@ -82,7 +87,7 @@ def load_manifest(path: Path) -> Manifest:
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ManifestError(str(manifest_path), str(error)) from error
     root = _table(data, "manifest")
-    _keys(root, {"sources", "projects"}, "manifest")
+    _keys(root, {"sources", "profiles", "projects"}, "manifest")
 
     sources: dict[str, Source] = {}
     raw_sources = _table(root.get("sources", {}), "sources")
@@ -99,26 +104,86 @@ def load_manifest(path: Path) -> Manifest:
             _resolve(manifest_path.parent, checkout, f"sources.{name}.checkout"), commit
         )
 
-    projects: dict[str, Project] = {}
-    for name, raw in _named_tables(root.get("projects", {}), "projects").items():
-        entry = _table(raw, f"projects.{name}")
-        _keys(entry, {"path", *_OUTPUTS}, f"projects.{name}")
-        project_path = _resolve(
-            manifest_path.parent,
-            _string(entry.get("path"), f"projects.{name}.path"),
-            f"projects.{name}.path",
-        )
-        outputs: dict[str, Output] = {}
-        for key in entry:
-            if key in _OUTPUTS:
-                outputs[f".{key}"] = _parse_output(entry[key], f"projects.{name}.{key}")
-        projects[name] = Project(project_path, outputs)
+    profiles = _resolve_profiles(_named_tables(root.get("profiles", {}), "profiles"))
+    projects = {
+        name: _parse_project(raw, f"projects.{name}", manifest_path.parent, profiles)
+        for name, raw in _named_tables(root.get("projects", {}), "projects").items()
+    }
     return Manifest(sources, projects)
+
+
+def _parse_project(
+    raw: object, where: str, base: Path, profiles: dict[str, _OutputTables]
+) -> Project:
+    entry = _table(raw, where)
+    _keys(entry, {"path", "extends", *_OUTPUTS}, where)
+    path_key = f"{where}.path"
+    path = _resolve(base, _string(entry.get("path"), path_key), path_key)
+    parent = _profile_parent(entry, where, profiles)
+    tables = _merge_outputs(entry, where, profiles[parent] if parent is not None else {})
+    outputs = {f".{key}": _parse_output(table, f"{where}.{key}") for key, table in tables.items()}
+    return Project(path, outputs)
+
+
+def _resolve_profiles(raw: _Table) -> dict[str, _OutputTables]:
+    resolved: dict[str, _OutputTables] = {}
+    for name in raw:
+        chain: dict[str, _Table] = {}
+        current: str | None = name
+        while current is not None and current not in resolved:
+            where = f"profiles.{current}"
+            entry = _table(raw[current], where)
+            _keys(entry, {"extends", *_OUTPUTS}, where)
+            chain[current] = entry
+            current = _profile_parent(entry, where, raw)
+            if current is not None and current in chain:
+                location = f"{where}.extends"
+                detail = f"inheritance cycle through {current!r}"
+                raise ManifestError(location, detail)
+
+        inherited = resolved[current] if current is not None else {}
+        for child in reversed(chain):
+            inherited = _merge_outputs(chain[child], f"profiles.{child}", inherited)
+            resolved[child] = inherited
+    return resolved
+
+
+def _profile_parent(entry: _Table, where: str, names: Collection[str]) -> str | None:
+    if "extends" not in entry:
+        return None
+    location = f"{where}.extends"
+    parent = _string(entry["extends"], location)
+    if parent not in names:
+        raise ManifestError(location, f"unknown profile {parent!r}")
+    return parent
+
+
+def _merge_outputs(entry: _Table, where: str, inherited: _OutputTables) -> _OutputTables:
+    outputs = inherited.copy()
+    for key in entry:
+        if key in _OUTPUTS:
+            location = f"{where}.{key}"
+            table = _table(entry[key], location)
+            # Validate declarations at their origin, even if no project uses them.
+            _parse_output(table, location)
+            merged = outputs.get(key, {}) | table
+            if "append_sections" in table:
+                sections = _section_list(merged.get("sections", []), f"{location}.sections")
+                appended = _section_list(
+                    merged.pop("append_sections"), f"{location}.append_sections"
+                )
+                merged["sections"] = sections + appended
+            outputs[key] = merged
+    return outputs
 
 
 def _parse_output(raw: object, where: str) -> Output:
     table = _table(raw, where)
-    _keys(table, {"header", "header_style", "tail", "blank_lines_before", "sections"}, where)
+    _keys(
+        table,
+        {"header", "header_style", "tail", "blank_lines_before", "sections", "append_sections"},
+        where,
+    )
     header = _string(table.get("header", ""), f"{where}.header")
     header_style_key = f"{where}.header_style"
     header_style = _string(table.get("header_style", "open"), header_style_key)
@@ -127,15 +192,18 @@ def _parse_output(raw: object, where: str) -> Output:
     tail = _string(table.get("tail", ""), f"{where}.tail")
     spacing_key = f"{where}.blank_lines_before"
     spacing = _blank_lines_before(table.get("blank_lines_before", 2), spacing_key)
-    raw_sections = table.get("sections", [])
-    if not isinstance(raw_sections, list):
-        location = f"{where}.sections"
-        raise ManifestError(location, "expected an array of tables")
     sections = tuple(
-        _parse_section(item, f"{where}.sections[{index}]", spacing)
-        for index, item in enumerate(raw_sections)
+        _parse_section(item, f"{where}.{key}[{index}]", spacing)
+        for key in ("sections", "append_sections")
+        for index, item in enumerate(_section_list(table.get(key, []), f"{where}.{key}"))
     )
     return Output(header, tail, sections, header_style)
+
+
+def _section_list(raw: object, where: str) -> list[object]:
+    if not isinstance(raw, list):
+        raise ManifestError(where, "expected an array of tables")
+    return raw
 
 
 def _parse_section(raw: object, where: str, default_spacing: int) -> SectionConfig:
