@@ -557,7 +557,7 @@ gemini-debug.log
 # replit.nix
 
 
-### Oh My Open Agent ###
+### Oh My OpenAgent ###
 .sisyphus/*
 !.sisyphus/rules/
 

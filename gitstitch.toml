@@ -1,0 +1,55 @@
+[sources.gitignore]
+commit = '8ba69a4220df77b696fe97b60fb70eb668fb00e1'
+
+[sources.gitattributes]
+commit = '2c20a14833a5ab196c7fc3effcc72ef4e895f4d4'
+
+[projects.gitstitch]
+path = '.'
+
+[projects.gitstitch.gitignore]
+header = '''
+# Global gitignore settings based on
+# https://github.com/github/gitignore
+'''
+header_style = 'closed'
+sections = [
+    { path = 'Global/Archives.gitignore', blank_lines_before = 1 },
+    { path = 'Global/Backup.gitignore' },
+    { path = 'Global/Linux.gitignore' },
+    { heading = 'Mac OS', path = 'Global/macOS.gitignore' },
+    { path = 'Global/Windows.gitignore' },
+    { path = 'Global/Cursor.gitignore' },
+    { path = 'Global/Eclipse.gitignore' },
+    { path = 'Global/Emacs.gitignore' },
+    { path = 'Global/JetBrains.gitignore' },
+    { path = 'Global/Kate.gitignore' },
+    { path = 'Global/KDevelop4.gitignore' },
+    { heading = 'Sublime Text', path = 'Global/SublimeText.gitignore' },
+    { path = 'Global/Vim.gitignore' },
+    { heading = 'Visual Studio Code', path = 'Global/VisualStudioCode.gitignore', remove = [
+        '# Visual Studio Code'
+    ], replace = { '!.vscode/settings.json' = '# !.vscode/settings.json' } },
+    { blank_lines_before = 1, text = '''
+# Local History for Visual Studio Code
+.history/
+*.app
+.snapshots/*
+''' },
+    { path = 'Global/Zed.gitignore', remove = ['# Zed'] },
+    { path = 'Global/Agents.gitignore' },
+    { heading = 'Oh My OpenAgent', path = 'Global/OhMyOpenAgent.gitignore' },
+    { path = 'Python.gitignore' },
+    { heading = 'Custom', text = '''# Custom ignore rules can be added below this line''' },
+]
+
+[projects.gitstitch.gitattributes]
+blank_lines_before = 1
+sections = [
+    { heading = '', path = 'Common.gitattributes', insert = [
+        { after = 1, text = '# https://github.com/gitattributes/gitattributes' }
+    ], replace = { '*          text=auto' = '*          text=auto eol=lf' } },
+    { heading = 'Dev Container', path = 'Global/DevContainer.gitattributes' },
+    { heading = 'VS Code', path = 'Global/VisualStudioCode.gitattributes' },
+    { path = 'Python.gitattributes' },
+]
