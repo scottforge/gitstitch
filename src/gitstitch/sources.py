@@ -81,8 +81,11 @@ def read_source(name: str, checkout: Path, commit: str, path: str) -> bytes:
     return content.removesuffix(b"\n")
 
 
-def sync_source(name: str, checkout: Path) -> str:
+def sync_source(name: str, checkout: Path, *, retain: bool = False) -> str:
     """Fetch the upstream's default tip, cloning the source if absent.
+
+    With retain enabled, keep the commit under refs/gitstitch/pins/<full-sha>.
+    Leave older refs in place for earlier locks and other manifests.
 
     Returns:
         The full object ID of the upstream's default-branch candidate.
@@ -135,10 +138,21 @@ def sync_source(name: str, checkout: Path) -> str:
         )
         ref = "FETCH_HEAD"
 
-    candidate = _git(
+    resolved = _git(
         checkout, context, env, "--no-replace-objects", "rev-parse", "--verify", f"{ref}^{{commit}}"
     )
-    return candidate.strip().decode("ascii")
+    candidate = resolved.strip().decode("ascii")
+    if retain:
+        _git(
+            checkout,
+            context,
+            env,
+            "update-ref",
+            "--no-deref",
+            f"refs/gitstitch/pins/{candidate}",
+            candidate,
+        )
+    return candidate
 
 
 def _git_environment() -> dict[str, str]:

@@ -1,9 +1,11 @@
 """Load and validate Gitstitch's TOML manifest."""
 
 import re
+import stat
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
+from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -12,7 +14,7 @@ if TYPE_CHECKING:
 
 @dataclass(frozen=True, slots=True)
 class Source:
-    """A pinned upstream repository checkout."""
+    """An upstream repository checkout and its commit setting."""
 
     checkout: Path
     commit: str
@@ -54,6 +56,58 @@ class Manifest:
 
     sources: dict[str, Source]
     projects: dict[str, Project]
+    lock_path: Path
+
+    def load_pins(self) -> dict[str, str]:
+        """Read and validate the sidecar, treating an absent file as empty.
+
+        Returns:
+            The saved commit IDs by source name.
+
+        Raises:
+            ManifestError: If the lock is not a regular file or its contents are invalid.
+        """
+        path = self.lock_path
+        if not _regular_lock_exists(path):
+            return {}
+        location = str(path)
+        try:
+            with path.open("rb") as file:
+                data = tomllib.load(file)
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+            raise ManifestError(location, str(error)) from error
+
+        _keys(data, {"sources"}, location)
+        sources_location = f"{location}: sources"
+        sources = _table(data.get("sources", {}), sources_location)
+        _keys(sources, _OUTPUTS, sources_location)
+        pins: dict[str, str] = {}
+        for name, value in sources.items():
+            where = f"{sources_location}.{name}"
+            entry = _table(value, where)
+            _keys(entry, {"pin"}, where)
+            pin_key = f"{where}.pin"
+            pin = _string(entry.get("pin"), pin_key)
+            if not _HEX_COMMIT.fullmatch(pin):
+                raise ManifestError(pin_key, "expected a full hex commit ID")
+            pins[name] = pin
+        return pins
+
+    def save_pins(self, pins: dict[str, str]) -> None:
+        """Atomically replace the lock with the pins from a successful sync."""
+        path = self.lock_path
+        data = "\n".join(f'[sources.{name}]\npin = "{pin}"\n' for name, pin in pins.items())
+        temporary = None
+        try:
+            with NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.", delete=False) as file:
+                temporary = Path(file.name)
+                file.write(data.encode("utf-8"))
+            _regular_lock_exists(path)
+            temporary.replace(path)
+            temporary = None
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)
 
 
 _OUTPUTS = {"gitignore", "gitattributes"}
@@ -98,8 +152,8 @@ def load_manifest(path: Path) -> Manifest:
         checkout = _string(entry.get("checkout", f"../{name}"), f"sources.{name}.checkout")
         commit_key = f"sources.{name}.commit"
         commit = _string(entry.get("commit"), commit_key)
-        if not _HEX_COMMIT.fullmatch(commit):
-            raise ManifestError(commit_key, "expected a full hex commit ID")
+        if commit != "latest" and not _HEX_COMMIT.fullmatch(commit):
+            raise ManifestError(commit_key, "expected a full hex commit ID or 'latest'")
         sources[name] = Source(
             _resolve(manifest_path.parent, checkout, f"sources.{name}.checkout"), commit
         )
@@ -109,7 +163,17 @@ def load_manifest(path: Path) -> Manifest:
         name: _parse_project(raw, f"projects.{name}", manifest_path.parent, profiles)
         for name, raw in _named_tables(root.get("projects", {}), "projects").items()
     }
-    return Manifest(sources, projects)
+    return Manifest(sources, projects, manifest_path.with_name(f"{manifest_path.name}.lock"))
+
+
+def _regular_lock_exists(path: Path) -> bool:
+    try:
+        info = path.lstat()
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(info.st_mode):
+        raise ManifestError(str(path), "expected a regular lock file")
+    return True
 
 
 def _parse_project(

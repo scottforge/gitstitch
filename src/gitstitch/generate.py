@@ -1,6 +1,7 @@
 """Plan and apply a batch of generated dotfiles."""
 
 from dataclasses import dataclass
+from functools import cache
 from typing import TYPE_CHECKING
 
 from gitstitch.output import Change, apply_output, inspect_output
@@ -8,6 +9,7 @@ from gitstitch.render import Section, render_output
 from gitstitch.sources import read_source, sync_source
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from gitstitch.manifest import Manifest, Output
@@ -35,6 +37,7 @@ def plan_generation(manifest: Manifest, project: str | None = None) -> tuple[Pla
         raise ValueError(message)
     plan: list[PlannedOutput] = []
     claimed: set[Path] = set()
+    load_pins = cache(manifest.load_pins)
     for name, config in manifest.projects.items():
         if (project is not None and name != project) or not config.outputs:
             continue
@@ -47,7 +50,7 @@ def plan_generation(manifest: Manifest, project: str | None = None) -> tuple[Pla
                 message = f"{name}: duplicate destination: {path}"
                 raise ValueError(message)
             try:
-                change = inspect_output(path, _render(manifest, name, filename, output))
+                change = inspect_output(path, _render(manifest, name, filename, output, load_pins))
             except (OSError, RuntimeError, ValueError) as error:
                 message = f"{name}: {path}: {error}"
                 raise ValueError(message) from error
@@ -56,7 +59,13 @@ def plan_generation(manifest: Manifest, project: str | None = None) -> tuple[Pla
     return tuple(plan)
 
 
-def _render(manifest: Manifest, project: str, filename: str, output: Output) -> bytes:
+def _render(
+    manifest: Manifest,
+    project: str,
+    filename: str,
+    output: Output,
+    load_pins: Callable[[], dict[str, str]],
+) -> bytes:
     sections: list[Section] = []
     name = filename.removeprefix(".")
     for section in output.sections:
@@ -66,7 +75,15 @@ def _render(manifest: Manifest, project: str, filename: str, output: Output) -> 
             if source is None:
                 message = f"{section.heading}: {section.path}: missing sources.{name} configuration"
                 raise ValueError(message)
-            data = read_source(name, source.checkout, source.commit, section.path)
+            commit = source.commit
+            if commit == "latest":
+                commit = load_pins().get(name, "")
+                if not commit:
+                    message = (
+                        f"sources.{name}: missing pin in {manifest.lock_path}; run gitstitch sync"
+                    )
+                    raise ValueError(message)
+            data = read_source(name, source.checkout, commit, section.path)
             try:
                 text = data.decode("utf-8")
             except UnicodeDecodeError as error:
@@ -119,9 +136,20 @@ def apply_generation(plan: tuple[PlannedOutput, ...]) -> tuple[Path, ...]:
 
 
 def sync_sources(manifest: Manifest) -> dict[str, str]:
-    """Fetch candidate commits for configured upstreams.
+    """Fetch candidate commits and save pins for sources tracking latest.
 
     Returns:
         The upstream name and candidate commit pairs.
     """
-    return {name: sync_source(name, source.checkout) for name, source in manifest.sources.items()}
+    candidates = {
+        name: sync_source(name, source.checkout, retain=source.commit == "latest")
+        for name, source in manifest.sources.items()
+    }
+    pins = {
+        name: candidate
+        for name, candidate in candidates.items()
+        if manifest.sources[name].commit == "latest"
+    }
+    if pins:
+        manifest.save_pins(pins)
+    return candidates

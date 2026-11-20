@@ -18,7 +18,7 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--write", action="store_true", help="apply the generated changes")
     check = commands.add_parser("check", help="report missing or out-of-date dotfiles")
     check.add_argument("project", nargs="?")
-    commands.add_parser("sync", help="fetch upstream candidates without advancing pins")
+    commands.add_parser("sync", help="fetch upstream candidates and save pins for latest sources")
     return parser
 
 

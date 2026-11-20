@@ -1,8 +1,8 @@
 [sources.gitattributes]
-commit = '2c20a14833a5ab196c7fc3effcc72ef4e895f4d4'
+commit = 'latest'
 
 [sources.gitignore]
-commit = '8ba69a4220df77b696fe97b60fb70eb668fb00e1'
+commit = 'latest'
 
 [profiles.general.gitattributes]
 blank_lines_before = 1
@@ -64,5 +64,9 @@ gitignore.append_sections = [
 ]
 
 [projects.gitstitch]
-path = '.'
 extends = 'python'
+path = '.'
+
+[projects.template-python]
+extends = 'python'
+path = '../template-python'

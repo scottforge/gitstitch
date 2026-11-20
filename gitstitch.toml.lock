@@ -1,0 +1,5 @@
+[sources.gitattributes]
+pin = "2c20a14833a5ab196c7fc3effcc72ef4e895f4d4"
+
+[sources.gitignore]
+pin = "eeb775f7cbd229e8cd487ef06a1176dc239201d9"
