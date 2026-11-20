@@ -45,7 +45,7 @@ def isolated_git_env(workspace: Workspace, monkeypatch: pytest.MonkeyPatch) -> N
 
 def test_write_backs_up_untracked_original_byte_for_byte(workspace: Workspace) -> None:
     output = workspace.target / ".gitignore"
-    backup = workspace.target / ".gitignore.bck"
+    backup = workspace.target / ".gitignore.bak"
     original = b"# local notes: \xff\r\n*.tmp\r\n"
     output.write_bytes(original)
     tracked = workspace.git(workspace.target, "ls-files", "--", output.name)
@@ -60,7 +60,7 @@ def test_write_backs_up_untracked_original_byte_for_byte(workspace: Workspace) -
 
 def test_identical_second_write_leaves_output_and_backup_untouched(workspace: Workspace) -> None:
     output = workspace.target / ".gitignore"
-    backup = workspace.target / ".gitignore.bck"
+    backup = workspace.target / ".gitignore.bak"
     original = b"*.tmp\n"
     output.write_bytes(original)
     first = workspace.run("generate", "demo", "--write")
@@ -81,7 +81,7 @@ def test_identical_second_write_leaves_output_and_backup_untouched(workspace: Wo
 
 def test_write_leaves_omitted_output_and_its_backup_untouched(workspace: Workspace) -> None:
     output = workspace.target / ".gitattributes"
-    backup = workspace.target / ".gitattributes.bck"
+    backup = workspace.target / ".gitattributes.bak"
     local_rules = b"*.txt text eol=crlf\r\n"
     prior_rules = b"* -text\n"
     output.write_bytes(local_rules)
@@ -99,7 +99,7 @@ def test_write_leaves_omitted_output_and_its_backup_untouched(workspace: Workspa
     assert backup.stat().st_mtime_ns == OLD_MTIME_NS
 
 
-@pytest.mark.parametrize("link_name", [".gitignore", ".gitignore.bck"], ids=["output", "backup"])
+@pytest.mark.parametrize("link_name", [".gitignore", ".gitignore.bak"], ids=["output", "backup"])
 @pytest.mark.parametrize("invalid_project", ["demo", "later"])
 def test_write_refuses_entire_batch_when_either_pair_contains_symlink(
     workspace: Workspace, link_name: str, invalid_project: str
@@ -111,7 +111,7 @@ def test_write_refuses_entire_batch_when_either_pair_contains_symlink(
         (workspace.target, later) if invalid_project == "demo" else (later, workspace.target)
     )
     output = valid / ".gitignore"
-    backup = valid / ".gitignore.bck"
+    backup = valid / ".gitignore.bak"
     output.write_bytes(b"*.tmp\n")
     backup.write_bytes(b"*.old\n")
     referent = invalid / "local-rules"
@@ -144,18 +144,18 @@ def test_write_refuses_entire_batch_when_either_pair_contains_symlink(
     assert symlink.is_symlink()
     assert symlink.readlink() == Path(referent.name)
     assert referent.read_bytes() == b"*.local\n"
-    other_name = ".gitignore.bck" if link_name == ".gitignore" else ".gitignore"
+    other_name = ".gitignore.bak" if link_name == ".gitignore" else ".gitignore"
     assert not (invalid / other_name).exists(follow_symlinks=False)
 
 
-@pytest.mark.parametrize("edited_name", [".gitignore", ".gitignore.bck"], ids=["output", "backup"])
+@pytest.mark.parametrize("edited_name", [".gitignore", ".gitignore.bak"], ids=["output", "backup"])
 @pytest.mark.usefixtures("isolated_git_env")
 def test_apply_refuses_stale_pair(workspace: Workspace, edited_name: str) -> None:
     # Resolve the proposed public seam here so its absence fails individual cases.
     generate = import_module("gitstitch.generate")
     manifest = import_module("gitstitch.manifest").load_manifest(workspace.manifest)
     output = workspace.target / ".gitignore"
-    backup = workspace.target / ".gitignore.bck"
+    backup = workspace.target / ".gitignore.bak"
     output.write_bytes(b"*.tmp\n")
     backup.write_bytes(b"*.old\n")
     plan = generate.plan_generation(manifest)
@@ -184,7 +184,7 @@ def test_failed_output_replacement_restores_previous_backup(
     generate = import_module("gitstitch.generate")
     manifest = import_module("gitstitch.manifest").load_manifest(workspace.manifest)
     output = (workspace.target / ".gitignore").resolve()
-    backup = workspace.target / ".gitignore.bck"
+    backup = workspace.target / ".gitignore.bak"
     original = b"*.tmp\r\n"
     previous_backup = b"# prior backup: \xff\r\n*.old\r\n"
     output.write_bytes(original)

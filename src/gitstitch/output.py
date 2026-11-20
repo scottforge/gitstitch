@@ -91,7 +91,7 @@ def _read(path: Path) -> _File | None:
 
 
 def _backup_path(path: Path) -> Path:
-    return path.with_name(f"{path.name}.bck")
+    return path.with_name(f"{path.name}.bak")
 
 
 def inspect_output(path: Path, after: bytes) -> Change:

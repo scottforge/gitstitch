@@ -43,7 +43,7 @@ def test_generate_previews_diff_without_writing(
     assert ".gitignore" in result.stdout, result
     assert {"-legacy-rule", "+### Upstream", "+*.pyc"} <= set(result.stdout.splitlines()), result
     assert output.read_bytes() == original
-    assert not (workspace.target / ".gitignore.bck").exists()
+    assert not (workspace.target / ".gitignore.bak").exists()
 
 
 def test_check_passes_on_match_and_fails_on_drift_without_writing(workspace: Workspace) -> None:
@@ -60,7 +60,7 @@ def test_check_passes_on_match_and_fails_on_drift_without_writing(workspace: Wor
         assert (result.returncode == 0) == matches, result
         assert output.read_bytes() == current
         assert output.stat().st_mtime_ns == original_mtime
-        assert not (workspace.target / ".gitignore.bck").exists()
+        assert not (workspace.target / ".gitignore.bak").exists()
 
 
 def test_check_fails_on_missing_output_without_writing(workspace: Workspace) -> None:
@@ -68,7 +68,7 @@ def test_check_fails_on_missing_output_without_writing(workspace: Workspace) -> 
 
     assert result.returncode != 0, result
     assert not (workspace.target / ".gitignore").exists()
-    assert not (workspace.target / ".gitignore.bck").exists()
+    assert not (workspace.target / ".gitignore.bak").exists()
 
 
 def test_generate_reads_the_pin_not_head_or_working_tree(workspace: Workspace) -> None:
