@@ -2,11 +2,7 @@
 
 Merge `.gitignore` and `.gitattributes` templates from upstream sources into your own projects.
 
-## Usage
-
-Gitstitch needs Python 3.14 and Git.
-
-Configuration is stored in `gitstitch.toml` in the root of the repository.
+## Features
 
 ### Sync
 
@@ -35,53 +31,65 @@ uv run gitstitch generate <target> --write
 
 > Omit the project `<target>` name to select every project in the manifest.
 
-## Development
+## Usage
 
-### Setup
+Configuration is stored in `gitstitch.toml` in the root of the repository.
 
-Install [uv](https://docs.astral.sh/uv/) and create the local environment:
+Install the required Python version and project dependencies, then run the project:
 ```bash
 uv python install 3.14
 uv sync
+uv run template-python
 ```
+
+## Development
 
 ### Testing
 
-Run the isolated test suite with coverage reporting:
+Run the test suite with coverage reporting:
 ```bash
 uv run pytest --cov=src --cov-report=term-missing
 ```
 
 ### Linting
 
-Run formatting, linting, and type checks with:
+Check for formatting, linting, and type issues with:
 ```bash
 uv run ruff format --check
 uv run ruff check
 uv run ty check
 ```
 
-Fix the formatting, linting, and type issues with:
+Apply available automatic fixes:
 ```bash
 uv run ruff format
 uv run ruff check --fix
 uv run ty check --fix
 ```
 
-### Pre-commit hook
+> Some issues may require manual fixes.
 
-Before each commit, the hook runs fixes for Ruff formatting, Ruff linting, and ty.
+### Prek hooks
 
-Install the optional pre-commit hook:
+Several hooks are configured in `prek.toml`:
+- The `pre-commit` hook runs Ruff formatting, Ruff linting, and type checks.
+- The `pre-push` hook runs tests before pushing to the remote repository.
+
+Validate and install all hooks with:
 ```bash
-uv run pre-commit install
+uv run prek validate-config prek.toml
+uv run prek install
 ```
 
-To run every hook manually:
+To run all hooks manually:
 ```bash
+# Check all existing files
+uv run prek run --all-files
+```
 uv run pre-commit run --all-files
 ```
 
 ## License
 
-The upstream attributes templates retain their [MIT notice](LICENSE.gitattributes).
+This project is licensed under the MIT License.
+See the [LICENSE](LICENSE) file for details.
