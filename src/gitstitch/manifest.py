@@ -264,10 +264,12 @@ def _parse_output(raw: object, where: str) -> Output:
     return Output(header, tail, sections, header_style)
 
 
-def _section_list(raw: object, where: str) -> list[object]:
+def _section_list(raw: object | list[object], where: str) -> list[object]:
     if not isinstance(raw, list):
         raise ManifestError(where, "expected an array of tables")
-    return raw
+    result: list[object] = []
+    result.extend(raw)
+    return result
 
 
 def _parse_section(raw: object, where: str, default_spacing: int) -> SectionConfig:
@@ -355,7 +357,12 @@ def _resolve(base: Path, value: str, where: str) -> Path:
 def _table(value: object, where: str) -> _Table:
     if not isinstance(value, dict):
         raise ManifestError(where, "expected a table")
-    return value
+    table: _Table = {}
+    for key, item in value.items():
+        if not isinstance(key, str):
+            raise ManifestError(where, "table keys must be strings")
+        table[key] = item
+    return table
 
 
 def _named_tables(value: object, where: str) -> dict[str, object]:
