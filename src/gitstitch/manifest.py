@@ -74,7 +74,7 @@ class Manifest:
         try:
             with path.open("rb") as file:
                 data = tomllib.load(file)
-        except (tomllib.TOMLDecodeError, UnicodeDecodeError) as error:
+        except (tomllib.TOMLDecodeError, UnicodeDecodeError, ValueError, RecursionError) as error:
             raise ManifestError(location, str(error)) from error
 
         _keys(data, {"sources"}, location)
@@ -141,7 +141,7 @@ def load_manifest(path: Path) -> Manifest:
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ManifestError(str(manifest_path), str(error)) from error
     root = _table(data, "manifest")
-    _keys(root, {"sources", "profiles", "projects"}, "manifest")
+    _keys(root, {"sources", "profiles"}, "manifest")
 
     sources: dict[str, Source] = {}
     raw_sources = _table(root.get("sources", {}), "sources")
@@ -158,12 +158,26 @@ def load_manifest(path: Path) -> Manifest:
             _resolve(manifest_path.parent, checkout, f"sources.{name}.checkout"), commit
         )
 
-    profiles = _resolve_profiles(_named_tables(root.get("profiles", {}), "profiles"))
-    projects = {
-        name: _parse_project(raw, f"projects.{name}", manifest_path.parent, profiles)
-        for name, raw in _named_tables(root.get("projects", {}), "projects").items()
-    }
+    projects = _parse_projects(root.get("profiles", {}), manifest_path.parent)
     return Manifest(sources, projects, manifest_path.with_name(f"{manifest_path.name}.lock"))
+
+
+def _parse_projects(raw: object, base: Path) -> dict[str, Project]:
+    raw_profiles = _named_tables(raw, "profiles")
+    profiles = _resolve_profiles(raw_profiles)
+    projects: dict[str, Project] = {}
+    for name, value in raw_profiles.items():
+        where = f"profiles.{name}"
+        entry = _table(value, where)
+        if "path" in entry:
+            path_key = f"{where}.path"
+            destination = _resolve(base, _string(entry["path"], path_key), path_key)
+            outputs = {
+                f".{key}": _parse_output(table, f"{where}.{key}")
+                for key, table in profiles[name].items()
+            }
+            projects[name] = Project(destination, outputs)
+    return projects
 
 
 def _regular_lock_exists(path: Path) -> bool:
@@ -176,19 +190,6 @@ def _regular_lock_exists(path: Path) -> bool:
     return True
 
 
-def _parse_project(
-    raw: object, where: str, base: Path, profiles: dict[str, _OutputTables]
-) -> Project:
-    entry = _table(raw, where)
-    _keys(entry, {"path", "extends", *_OUTPUTS}, where)
-    path_key = f"{where}.path"
-    path = _resolve(base, _string(entry.get("path"), path_key), path_key)
-    parent = _profile_parent(entry, where, profiles)
-    tables = _merge_outputs(entry, where, profiles[parent] if parent is not None else {})
-    outputs = {f".{key}": _parse_output(table, f"{where}.{key}") for key, table in tables.items()}
-    return Project(path, outputs)
-
-
 def _resolve_profiles(raw: _Table) -> dict[str, _OutputTables]:
     resolved: dict[str, _OutputTables] = {}
     for name in raw:
@@ -197,7 +198,7 @@ def _resolve_profiles(raw: _Table) -> dict[str, _OutputTables]:
         while current is not None and current not in resolved:
             where = f"profiles.{current}"
             entry = _table(raw[current], where)
-            _keys(entry, {"extends", *_OUTPUTS}, where)
+            _keys(entry, {"path", "extends", *_OUTPUTS}, where)
             chain[current] = entry
             current = _profile_parent(entry, where, raw)
             if current is not None and current in chain:

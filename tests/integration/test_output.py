@@ -120,10 +120,10 @@ def test_write_refuses_entire_batch_when_either_pair_contains_symlink(
     symlink.symlink_to(referent.name)
     with workspace.manifest.open("a", encoding="utf-8") as manifest:
         manifest.write(
-            "\n[projects.later]\n"
+            "\n[profiles.later]\n"
             "path = 'later-output-target'\n"
-            "[projects.later.gitignore]\n"
-            "[[projects.later.gitignore.sections]]\n"
+            "[profiles.later.gitignore]\n"
+            "[[profiles.later.gitignore.sections]]\n"
             "heading = 'Upstream'\n"
             "path = 'Python.gitignore'\n"
         )

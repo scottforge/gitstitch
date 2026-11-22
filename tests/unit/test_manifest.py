@@ -22,11 +22,11 @@ def test_project_inherits_outputs_through_forward_references(tmp_path: Path) -> 
     manifest = _load(
         tmp_path,
         """
-        [projects.app]
+        [profiles.app]
         path = "app"
         extends = "language"
 
-        [projects.app.gitignore]
+        [profiles.app.gitignore]
         header = ""
         header_style = "open"
 
@@ -35,6 +35,9 @@ def test_project_inherits_outputs_through_forward_references(tmp_path: Path) -> 
 
         [profiles.language.gitignore]
         tail = "language tail"
+
+        [profiles.base]
+        path = "base"
 
         [profiles.base.gitignore]
         header = "base header"
@@ -47,7 +50,8 @@ def test_project_inherits_outputs_through_forward_references(tmp_path: Path) -> 
         """,
     )
 
-    assert set(manifest.projects) == {"app"}
+    assert list(manifest.projects) == ["app", "base"]
+    assert manifest.projects["base"].path == tmp_path / "base"
     project = manifest.projects["app"]
     assert project.path == tmp_path / "app"
     assert set(project.outputs) == {".gitignore", ".gitattributes"}
@@ -72,30 +76,30 @@ def test_sections_replace_and_append_in_ancestor_order(tmp_path: Path) -> None:
         [profiles.child.gitignore]
         append_sections = [{ text = "duplicate" }]
 
-        [projects.app]
+        [profiles.app]
         path = "app"
         extends = "child"
 
-        [projects.app.gitignore]
+        [profiles.app.gitignore]
         blank_lines_before = 1
         append_sections = [{ text = "app" }]
 
-        [projects.app.gitattributes]
+        [profiles.app.gitattributes]
         append_sections = [{ text = "new output" }]
 
-        [projects.replaced]
+        [profiles.replaced]
         path = "replaced"
         extends = "child"
 
-        [projects.replaced.gitignore]
+        [profiles.replaced.gitignore]
         sections = [{ text = "replacement" }]
         append_sections = [{ text = "after replacement" }]
 
-        [projects.empty]
+        [profiles.empty]
         path = "empty"
         extends = "child"
 
-        [projects.empty.gitignore]
+        [profiles.empty.gitignore]
         sections = []
         """,
     )
@@ -119,20 +123,13 @@ def test_sections_replace_and_append_in_ancestor_order(tmp_path: Path) -> None:
         ('[profiles.a]\nextends = "missing"', r"profiles\.a\.extends: unknown profile"),
         ('[profiles.a]\nextends = "a"', r"profiles\.a\.extends: .*cycle"),
         (
-            '[profiles.a]\nextends = "b"\n[profiles.b]\nextends = "a"',
+            '[profiles.a]\npath = "a"\nextends = "b"\n[profiles.b]\nextends = "a"',
             r"profiles\.[ab]\.extends: .*cycle",
         ),
         ('[profiles.a]\nextends = ["base"]', r"profiles\.a\.extends: expected a string"),
-        ('[profiles.a]\npath = "app"', r"profiles\.a: unknown key\(s\): path"),
-        ('[profiles.a]\n[projects.app]\nextends = "a"', r"projects\.app\.path: expected a string"),
-        (
-            '[projects.a]\npath = "a"\n[projects.b]\npath = "b"\nextends = "a"',
-            r"projects\.b\.extends: unknown profile",
-        ),
-        (
-            '[projects.app]\npath = "app"\nextends = ["base"]',
-            r"projects\.app\.extends: expected a string",
-        ),
+        ("[profiles.app]\npath = 42", r"profiles\.app\.path: expected a string"),
+        ('[profiles.app]\npath = ""', r"profiles\.app\.path: expected a nonempty path"),
+        ('[projects.app]\npath = "app"', r"manifest: unknown key\(s\): projects"),
         (
             '[profiles.a.gitignore]\nappend_sections = "bad"',
             r"profiles\.a\.gitignore\.append_sections: expected an array of tables",
@@ -157,13 +154,13 @@ def test_sections_replace_and_append_in_ancestor_order(tmp_path: Path) -> None:
             """
             [profiles.a.gitignore]
             sections = [{ text = "base" }]
-            [projects.app]
+            [profiles.app]
             path = "app"
             extends = "a"
-            [projects.app.gitignore]
+            [profiles.app.gitignore]
             append_sections = [{ text = "app", blank_lines_before = -1 }]
             """,
-            r"projects\.app\.gitignore\.append_sections\[0\]\.blank_lines_before: expected",
+            r"profiles\.app\.gitignore\.append_sections\[0\]\.blank_lines_before: expected",
         ),
     ],
 )
@@ -179,7 +176,7 @@ def test_long_forward_chain_resolves_without_recursion(tmp_path: Path) -> None:
     manifest = _load(
         tmp_path,
         f'{chain}\n[profiles.p1500.gitignore]\nheader = "base"\n'
-        '[projects.app]\npath = "app"\nextends = "p0"',
+        '[profiles.app]\npath = "app"\nextends = "p0"',
     )
 
     assert manifest.projects["app"].outputs[".gitignore"].header == "base"

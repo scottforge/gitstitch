@@ -145,12 +145,12 @@ def workspace(tmp_path: Path) -> Workspace:
             checkout = '../{attrs.name}'
             commit = '{attrs_pin}'
 
-            [projects.demo]
+            [profiles.demo]
             path = '../demo'
 
-            [projects.demo.gitignore]
+            [profiles.demo.gitignore]
 
-            [[projects.demo.gitignore.sections]]
+            [[profiles.demo.gitignore.sections]]
             heading = 'Upstream'
             path = 'Python.gitignore'
             """),

@@ -33,7 +33,7 @@ def advance_ignore_remote(workspace: Workspace) -> str:
 
 def configure_ignore(workspace: Workspace, config: str) -> None:
     manifest = workspace.manifest.read_text(encoding="utf-8")
-    prefix, output_table, _ = manifest.partition("[projects.demo.gitignore]\n")
+    prefix, output_table, _ = manifest.partition("[profiles.demo.gitignore]\n")
     assert output_table
     workspace.manifest.write_text(prefix + output_table + dedent(config), encoding="utf-8")
 
@@ -128,7 +128,7 @@ def test_generate_inherits_gitattributes_output_spacing(workspace: Workspace) ->
     with workspace.manifest.open("a", encoding="utf-8") as manifest:
         manifest.write(
             dedent("""
-            [projects.demo.gitattributes]
+            [profiles.demo.gitattributes]
             blank_lines_before = 1
             tail = '# End'
             sections = [
@@ -156,7 +156,7 @@ def test_generate_inserts_after_original_lines_in_manifest_order(workspace: Work
     configure_ignore(
         workspace,
         r"""
-        [[projects.demo.gitignore.sections]]
+        [[profiles.demo.gitignore.sections]]
         heading = 'Upstream'
         path = 'Python.gitignore'
         remove = ['# comment']
@@ -242,7 +242,7 @@ def test_generate_rejects_insert_past_last_original_line(workspace: Workspace) -
     configure_ignore(
         workspace,
         """\
-        [[projects.demo.gitignore.sections]]
+        [[profiles.demo.gitignore.sections]]
         heading = 'Upstream'
         path = 'Python.gitignore'
         insert = [{ after = 2, text = 'extra-rule' }]
