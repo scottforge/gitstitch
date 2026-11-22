@@ -1,12 +1,14 @@
 """Plan and apply a batch of generated dotfiles."""
 
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import cache
 from typing import TYPE_CHECKING
 
+from gitstitch.manifest import ManifestError
 from gitstitch.output import Change, apply_output, inspect_output
 from gitstitch.render import Section, render_output
-from gitstitch.sources import read_source, sync_source
+from gitstitch.sources import CheckoutUpdate, read_source, sync_source, update_checkout
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -135,11 +137,22 @@ def apply_generation(plan: tuple[PlannedOutput, ...]) -> tuple[Path, ...]:
     return tuple(updated)
 
 
-def sync_sources(manifest: Manifest) -> dict[str, str]:
+@dataclass(frozen=True, slots=True)
+class SyncedSource:
+    """A fetched candidate and the pin it was compared against."""
+
+    name: str
+    candidate: str
+    latest: bool
+    previous_pin: str | None
+    checkout_update: CheckoutUpdate | None
+
+
+def sync_sources(manifest: Manifest, *, pull: bool = False) -> tuple[SyncedSource, ...]:
     """Fetch candidate commits and save pins for sources tracking latest.
 
     Returns:
-        The upstream name and candidate commit pairs.
+        The results of the successful batch, in manifest order.
     """
     candidates = {
         name: sync_source(name, source.checkout, retain=source.commit == "latest")
@@ -147,9 +160,32 @@ def sync_sources(manifest: Manifest) -> dict[str, str]:
     }
     pins = {
         name: candidate
-        for name, candidate in candidates.items()
+        for name, (candidate, _) in candidates.items()
         if manifest.sources[name].commit == "latest"
     }
+    previous: dict[str, str] = {}
     if pins:
+        # Comparison is best-effort; save_pins still validates the destination.
+        with suppress(ManifestError, OSError):
+            previous = manifest.load_pins()
         manifest.save_pins(pins)
-    return candidates
+    results: list[SyncedSource] = []
+    for name, (candidate, cloned) in candidates.items():
+        source = manifest.sources[name]
+        update = None
+        if pull:
+            update = (
+                CheckoutUpdate.CLONED
+                if cloned
+                else update_checkout(name, source.checkout, candidate)
+            )
+        results.append(
+            SyncedSource(
+                name,
+                candidate,
+                name in pins,
+                previous.get(name) if name in pins else source.commit,
+                update,
+            )
+        )
+    return tuple(results)

@@ -2,6 +2,8 @@
 
 import os
 import re
+import shlex
+import shutil
 import tomllib
 from textwrap import dedent
 from typing import TYPE_CHECKING
@@ -39,6 +41,19 @@ def configure_ignore(workspace: Workspace, config: str) -> None:
 def track_latest_ignore(workspace: Workspace) -> None:
     manifest = workspace.manifest.read_text(encoding="utf-8")
     workspace.manifest.write_text(manifest.replace(workspace.pin, "latest"), encoding="utf-8")
+
+
+def wrap_git(workspace: Workspace, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
+    git = shutil.which("git", path=workspace.env["PATH"])
+    assert git is not None
+    wrapper = workspace.cwd / "git"
+    wrapper.write_text(
+        f"#!/bin/sh\nset -e\ngit={shlex.quote(git)}\n{dedent(script)}", encoding="utf-8"
+    )
+    wrapper.chmod(0o755)
+    monkeypatch.setitem(
+        workspace.env, "PATH", f"{workspace.cwd}{os.pathsep}{workspace.env['PATH']}"
+    )
 
 
 @pytest.mark.parametrize("explicit_manifest", [True, False], ids=["explicit", "default"])
@@ -346,10 +361,14 @@ def test_generate_rejects_a_symlink_at_the_pin_even_if_checkout_has_a_file(
     assert "symlink" in diagnostic.lower() or "regular" in diagnostic.lower(), result
 
 
-def test_sync_fetches_and_reports_candidate_without_updating_pin_or_checkout(
+def test_sync_reports_fixed_pins_without_updating_pin_or_checkout(
     workspace: Workspace,
 ) -> None:
     candidate = advance_ignore_remote(workspace)
+    attrs = workspace.source.parent / "attributes checkout"
+    attrs_pin = workspace.git(attrs, "rev-parse", "HEAD").stdout.strip()
+    config = workspace.manifest.read_text(encoding="utf-8")
+    workspace.manifest.write_text(config.replace(attrs_pin, attrs_pin.upper()), encoding="utf-8")
     template = workspace.source / "Python.gitignore"
     template.write_bytes(b"local-edit\n")
     status = workspace.git(workspace.source, "status", "--porcelain").stdout
@@ -362,7 +381,10 @@ def test_sync_fetches_and_reports_candidate_without_updating_pin_or_checkout(
     result = workspace.run("sync")
 
     assert result.returncode == 0, result
-    assert candidate in result.stdout, result
+    assert result.stdout == (
+        f"gitignore: fixed pin {workspace.pin} differs from upstream {candidate}\n"
+        f"gitattributes: fixed pin matches upstream at {attrs_pin}\n"
+    )
     workspace.git(workspace.source, "cat-file", "-e", f"{candidate}^{{commit}}")
     assert workspace.manifest.read_bytes() == manifest
     assert lock.read_bytes() == b"previous lock\n"
@@ -389,8 +411,12 @@ def test_sync_locks_only_latest_sources(workspace: Workspace, filename: str) -> 
         result = workspace.invoke(workspace.cwd, "--manifest", str(manifest), "sync")
 
     assert result.returncode == 0, result
-    assert f"gitignore: {candidate}" in result.stdout.splitlines()
-    assert "gitattributes: " in result.stdout
+    attrs = workspace.source.parent / "attributes checkout"
+    attrs_pin = workspace.git(attrs, "rev-parse", "HEAD").stdout.strip()
+    assert result.stdout == (
+        f"gitignore: pin saved at {candidate}\n"
+        f"gitattributes: fixed pin matches upstream at {attrs_pin}\n"
+    )
     assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
         "sources": {"gitignore": {"pin": candidate}}
     }
@@ -400,11 +426,265 @@ def test_sync_locks_only_latest_sources(workspace: Workspace, filename: str) -> 
     assert not (workspace.target / ".gitignore").exists()
 
 
+def test_sync_pull_fast_forwards_to_saved_canonical_candidate(workspace: Workspace) -> None:
+    track_latest_ignore(workspace)
+    candidate = advance_ignore_remote(workspace)
+    workspace.git(workspace.source, "remote", "set-url", "origin", "file:///unavailable-origin")
+    workspace.git(workspace.source, "config", "branch.main.mergeOptions", "--no-ff")
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert f"gitignore: pin saved at {candidate}; checkout fast-forwarded" in result.stdout
+    assert "checkout already up to date" in result.stdout
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
+        "sources": {"gitignore": {"pin": candidate}}
+    }
+    assert (
+        workspace.git(workspace.source, "rev-parse", "refs/heads/main").stdout.strip() == candidate
+    )
+    assert (workspace.source / "Python.gitignore").read_bytes() == b"updated-rule\n"
+
+
+def test_sync_pull_ignores_fetch_head_from_another_fetch(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    track_latest_ignore(workspace)
+    candidate = advance_ignore_remote(workspace)
+    # Fetching origin/main here fetches the candidate too; use an older branch instead.
+    origin = workspace.source.parent / "ignore origin"
+    workspace.git(origin, "branch", "older", workspace.pin)
+    wrap_git(
+        workspace,
+        monkeypatch,
+        """\
+        if [ "$1" = fetch ] && [ "${PWD##*/}" = 'ignore checkout' ]; then
+            "$git" "$@"
+            exec "$git" fetch --write-fetch-head origin older
+        else
+            exec "$git" "$@"
+        fi
+        """,
+    )
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert f"gitignore: pin saved at {candidate}; checkout fast-forwarded" in result.stdout
+    assert (
+        workspace.git(workspace.source, "rev-parse", "FETCH_HEAD").stdout.strip() == workspace.pin
+    )
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == candidate
+    assert workspace.git(
+        workspace.source, "for-each-ref", "refs/gitstitch/"
+    ).stdout.splitlines() == [f"{candidate} commit\trefs/gitstitch/pins/{candidate}"]
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
+        "sources": {"gitignore": {"pin": candidate}}
+    }
+
+
+def test_sync_pull_reports_preflight_git_failure_and_updates_other_source(
+    workspace: Workspace,
+) -> None:
+    track_latest_ignore(workspace)
+    candidate = advance_ignore_remote(workspace)
+    (workspace.source / ".git" / "index").write_bytes(b"invalid index\n")
+    attrs_origin = workspace.source.parent / "attributes origin"
+    workspace.git(attrs_origin, "commit", "--allow-empty", "-m", "Advance attributes")
+    attrs_tip = workspace.git(attrs_origin, "rev-parse", "HEAD").stdout.strip()
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert f"gitignore: pin saved at {candidate}" in result.stdout
+    assert "gitignore source at" in result.stderr
+    assert "git status" in result.stderr
+    assert "index" in result.stderr
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+    attrs = workspace.source.parent / "attributes checkout"
+    assert workspace.git(attrs, "rev-parse", "HEAD").stdout.strip() == attrs_tip
+
+
+@pytest.mark.parametrize("change", ["branch", "sha"])
+def test_sync_pull_rechecks_head_after_ancestry_check(
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    intermediate = advance_ignore_remote(workspace)
+    origin = workspace.source.parent / "ignore origin"
+    workspace.git(origin, "commit", "--allow-empty", "-m", "Advance remote again")
+    command = "switch -c topic" if change == "branch" else f"reset --hard {intermediate}"
+    wrap_git(
+        workspace,
+        monkeypatch,
+        f"""\
+        if [ "$1" = merge-base ] && [ "${{PWD##*/}}" = 'ignore checkout' ]; then
+            "$git" "$@"
+            exec "$git" {command} >&2
+        fi
+        exec "$git" "$@"
+        """,
+    )
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert "checkout fast-forwarded" not in result.stdout
+    assert "checkout HEAD changed before merge" in result.stderr
+    expected_branch, expected_tip = (
+        ("topic", workspace.pin) if change == "branch" else ("main", intermediate)
+    )
+    assert workspace.git(workspace.source, "symbolic-ref", "--short", "HEAD").stdout.strip() == (
+        expected_branch
+    )
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == expected_tip
+
+
+@pytest.mark.parametrize("local_change", ["dirty", "untracked", "assume-unchanged"])
+def test_sync_pull_skips_local_changes_and_updates_other_source(
+    workspace: Workspace, local_change: str
+) -> None:
+    track_latest_ignore(workspace)
+    candidate = advance_ignore_remote(workspace)
+    edited = workspace.source / ("notes.txt" if local_change == "untracked" else "Python.gitignore")
+    if local_change == "assume-unchanged":
+        workspace.git(workspace.source, "update-index", "--assume-unchanged", edited.name)
+    edited.write_bytes(b"local-edit\n")
+    workspace.git(workspace.source, "config", "status.showUntrackedFiles", "no")
+    workspace.git(workspace.source, "config", "merge.autoStash", "true")
+    attrs_origin = workspace.source.parent / "attributes origin"
+    workspace.git(attrs_origin, "commit", "--allow-empty", "-m", "Advance attributes")
+    attrs_tip = workspace.git(attrs_origin, "rev-parse", "HEAD").stdout.strip()
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    reason = (
+        "tracked paths hidden from status"
+        if local_change == "assume-unchanged"
+        else "dirty or untracked"
+    )
+    assert f"gitignore: pin saved at {candidate}; checkout skipped ({reason})" in result.stdout
+    assert edited.read_bytes() == b"local-edit\n"
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+    attrs = workspace.source.parent / "attributes checkout"
+    assert workspace.git(attrs, "rev-parse", "HEAD").stdout.strip() == attrs_tip
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    assert (
+        tomllib.loads(lock.read_text(encoding="utf-8"))["sources"]["gitignore"]["pin"] == candidate
+    )
+
+
+@pytest.mark.parametrize(
+    ("checkout_state", "reason"),
+    [
+        ("topic", "not on origin's default branch"),
+        ("detached", "detached HEAD"),
+        ("unknown-default", "unknown origin default branch"),
+    ],
+)
+def test_sync_pull_skips_checkout_off_the_known_default_branch(
+    workspace: Workspace, checkout_state: str, reason: str
+) -> None:
+    if checkout_state == "topic":
+        workspace.git(workspace.source, "switch", "-c", "topic")
+    elif checkout_state == "detached":
+        workspace.git(workspace.source, "switch", "--detach")
+    else:
+        workspace.git(workspace.source, "symbolic-ref", "--delete", "refs/remotes/origin/HEAD")
+    candidate = advance_ignore_remote(workspace)
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert f"upstream {candidate}; checkout skipped ({reason})" in result.stdout
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+
+
+@pytest.mark.parametrize("diverged", [True, False], ids=["diverged", "ahead"])
+def test_sync_pull_keeps_local_commits(workspace: Workspace, diverged: bool) -> None:
+    workspace.git(workspace.source, "commit", "--allow-empty", "-m", "Local commit")
+    local_tip = workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip()
+    candidate = advance_ignore_remote(workspace) if diverged else workspace.pin
+    track_latest_ignore(workspace)
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    reason = "diverged" if diverged else "local branch is ahead"
+    assert f"pin saved at {candidate}; checkout skipped ({reason})" in result.stdout
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == local_tip
+    assert not workspace.git(workspace.source, "status", "--porcelain").stdout
+
+
+def test_sync_pull_skips_clean_checkout_with_git_am_in_progress(workspace: Workspace) -> None:
+    origin = workspace.source.parent / "ignore origin"
+    template = origin / "Python.gitignore"
+    template.write_bytes(b"patch base\n")
+    workspace.git(origin, "commit", "-am", "Set patch base")
+    template.write_bytes(b"patch result\n")
+    workspace.git(origin, "commit", "-am", "Change patch base")
+    patch = workspace.cwd / "pending.patch"
+    patch.write_text(
+        workspace.git(origin, "format-patch", "-1", "--stdout").stdout, encoding="utf-8"
+    )
+    am = workspace.git(workspace.source, "am", str(patch), check=False)
+    assert am.returncode != 0, am
+    assert not workspace.git(workspace.source, "status", "--porcelain").stdout
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert "checkout skipped (Git operation in progress)" in result.stdout
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+
+
+def test_sync_pull_reports_merge_failure_without_overwriting_ignored_file(
+    workspace: Workspace,
+) -> None:
+    track_latest_ignore(workspace)
+    filename = "local.cache"
+    excludes = workspace.cwd / "excludes"
+    excludes.write_text(f"/{filename}\n", encoding="utf-8")
+    workspace.git(workspace.source, "config", "core.excludesFile", str(excludes))
+    local = workspace.source / filename
+    local.write_bytes(b"keep me\n")
+    origin = workspace.source.parent / "ignore origin"
+    (origin / filename).write_bytes(b"upstream file\n")
+    workspace.git(origin, "add", "--", filename)
+    workspace.git(origin, "commit", "-m", "Track cache file")
+    candidate = workspace.git(origin, "rev-parse", "HEAD").stdout.strip()
+    attrs_origin = workspace.source.parent / "attributes origin"
+    workspace.git(attrs_origin, "commit", "--allow-empty", "-m", "Advance attributes")
+    attrs_tip = workspace.git(attrs_origin, "rev-parse", "HEAD").stdout.strip()
+
+    result = workspace.run("sync", "--pull")
+
+    assert result.returncode == 0, result
+    assert f"pin saved at {candidate}; checkout merge failed" in result.stdout
+    assert local.read_bytes() == b"keep me\n"
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
+    attrs = workspace.source.parent / "attributes checkout"
+    assert workspace.git(attrs, "rev-parse", "HEAD").stdout.strip() == attrs_tip
+    lock = workspace.manifest.with_suffix(".toml.lock")
+    assert (
+        tomllib.loads(lock.read_text(encoding="utf-8"))["sources"]["gitignore"]["pin"] == candidate
+    )
+
+
 def test_generate_and_check_keep_using_saved_pin_until_sync(workspace: Workspace) -> None:
     track_latest_ignore(workspace)
     assert workspace.run("sync").returncode == 0
     lock = workspace.manifest.with_suffix(".toml.lock")
     saved = lock.read_bytes()
+    lock.write_bytes(saved.replace(workspace.pin.encode(), workspace.pin.upper().encode()))
+
+    repeated = workspace.run("sync")
+
+    assert repeated.returncode == 0, repeated
+    assert f"gitignore: pin unchanged at {workspace.pin}" in repeated.stdout.splitlines()
+    assert lock.read_bytes() == saved
     output = workspace.target / ".gitignore"
     candidate = advance_ignore_remote(workspace)
 
@@ -420,6 +700,7 @@ def test_generate_and_check_keep_using_saved_pin_until_sync(workspace: Workspace
 
     synced = workspace.run("sync")
     assert synced.returncode == 0, synced
+    assert f"gitignore: pin updated {workspace.pin} -> {candidate}" in synced.stdout.splitlines()
     assert (
         tomllib.loads(lock.read_text(encoding="utf-8"))["sources"]["gitignore"]["pin"] == candidate
     )
@@ -468,7 +749,15 @@ def test_missing_latest_pin_errors_only_for_backed_sections(workspace: Workspace
     assert not workspace.manifest.with_suffix(".toml.lock").exists()
 
 
-@pytest.mark.parametrize("content", ["[broken\n", "[sources.gitignore]\npin = 'HEAD'\n"])
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[broken\n",
+        "[sources.gitignore]\npin = 'HEAD'\n",
+        "[sources.gitignore]\npin = " + "9" * 5000 + "\n",
+        "[sources.gitignore]\npin = " + "[" * 1000 + "0" + "]" * 1000 + "\n",
+    ],
+)
 def test_generate_rejects_invalid_lock_that_sync_can_repair(
     workspace: Workspace, content: str
 ) -> None:
@@ -484,12 +773,16 @@ def test_generate_rejects_invalid_lock_that_sync_can_repair(
 
     result = workspace.run("sync")
     assert result.returncode == 0, result
+    assert f"gitignore: pin saved at {workspace.pin}" in result.stdout.splitlines()
     assert tomllib.loads(lock.read_text(encoding="utf-8")) == {
         "sources": {"gitignore": {"pin": workspace.pin}}
     }
 
 
-def test_sync_preserves_previous_lock_when_later_fetch_fails(workspace: Workspace) -> None:
+@pytest.mark.parametrize("args", [(), ("--pull",)], ids=["fetch-only", "pull"])
+def test_sync_preserves_previous_lock_when_later_fetch_fails(
+    workspace: Workspace, args: tuple[str, ...]
+) -> None:
     track_latest_ignore(workspace)
     result = workspace.run("sync")
     assert result.returncode == 0, result
@@ -499,24 +792,32 @@ def test_sync_preserves_previous_lock_when_later_fetch_fails(workspace: Workspac
     origin = workspace.source.parent / "attributes origin"
     origin.rename(origin.with_name("unavailable attributes origin"))
 
-    result = workspace.run("sync")
+    result = workspace.run("sync", *args)
 
     assert result.returncode == 1, result
+    assert not result.stdout, result
     assert "gitattributes" in result.stderr, result
     workspace.git(workspace.source, "cat-file", "-e", f"{candidate}^{{commit}}")
     assert lock.read_bytes() == previous
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin
 
 
-def test_sync_refuses_to_replace_a_lock_symlink(workspace: Workspace) -> None:
+@pytest.mark.parametrize("args", [(), ("--pull",)], ids=["fetch-only", "pull"])
+def test_sync_refuses_to_replace_a_lock_symlink(
+    workspace: Workspace, args: tuple[str, ...]
+) -> None:
     track_latest_ignore(workspace)
+    advance_ignore_remote(workspace)
     lock = workspace.manifest.with_suffix(".toml.lock")
     original = workspace.manifest.read_bytes()
     lock.symlink_to(workspace.manifest)
 
-    result = workspace.run("sync")
+    result = workspace.run("sync", *args)
 
     assert result.returncode == 1, result
+    assert not result.stdout, result
     assert lock.name in result.stderr, result
     assert "regular" in result.stderr, result
     assert lock.is_symlink()
     assert workspace.manifest.read_bytes() == original
+    assert workspace.git(workspace.source, "rev-parse", "HEAD").stdout.strip() == workspace.pin

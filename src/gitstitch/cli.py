@@ -5,8 +5,30 @@ import sys
 from difflib import unified_diff
 from pathlib import Path
 
-from gitstitch.generate import PlannedOutput, apply_generation, plan_generation, sync_sources
+from gitstitch.generate import (
+    CheckoutUpdate,
+    PlannedOutput,
+    SyncedSource,
+    apply_generation,
+    plan_generation,
+    sync_sources,
+)
 from gitstitch.manifest import load_manifest
+
+_CHECKOUT_MESSAGES = {
+    CheckoutUpdate.AHEAD: "checkout skipped (local branch is ahead)",
+    CheckoutUpdate.CLONED: "checkout cloned",
+    CheckoutUpdate.CURRENT: "checkout already up to date",
+    CheckoutUpdate.DETACHED: "checkout skipped (detached HEAD)",
+    CheckoutUpdate.DIRTY: "checkout skipped (dirty or untracked)",
+    CheckoutUpdate.DIVERGED: "checkout skipped (diverged)",
+    CheckoutUpdate.FAST_FORWARDED: "checkout fast-forwarded",
+    CheckoutUpdate.HIDDEN_PATHS: "checkout skipped (tracked paths hidden from status)",
+    CheckoutUpdate.MERGE_FAILED: "checkout merge failed",
+    CheckoutUpdate.NON_DEFAULT_BRANCH: "checkout skipped (not on origin's default branch)",
+    CheckoutUpdate.OPERATION_IN_PROGRESS: "checkout skipped (Git operation in progress)",
+    CheckoutUpdate.UNKNOWN_DEFAULT: "checkout skipped (unknown origin default branch)",
+}
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -18,7 +40,12 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("--write", action="store_true", help="apply the generated changes")
     check = commands.add_parser("check", help="report missing or out-of-date dotfiles")
     check.add_argument("project", nargs="?")
-    commands.add_parser("sync", help="fetch upstream candidates and save pins for latest sources")
+    sync = commands.add_parser(
+        "sync", help="fetch upstream candidates and save pins for latest sources"
+    )
+    sync.add_argument(
+        "--pull", action="store_true", help="fast-forward clean default-branch checkouts"
+    )
     return parser
 
 
@@ -57,8 +84,8 @@ def main() -> int:
 def _run(args: argparse.Namespace) -> int:
     manifest = load_manifest(args.manifest)
     if args.command == "sync":
-        for name, candidate in sync_sources(manifest).items():
-            sys.stdout.write(f"{name}: {candidate}\n")
+        for source in sync_sources(manifest, pull=args.pull):
+            _show_sync(source)
         return 0
     plan = plan_generation(manifest, args.project)
     if args.command == "generate" and args.write:
@@ -69,3 +96,23 @@ def _run(args: argparse.Namespace) -> int:
     for item in changed:
         _show_diff(item)
     return int(args.command == "check" and bool(changed))
+
+
+def _show_sync(source: SyncedSource) -> None:
+    candidate = source.candidate
+    previous = source.previous_pin
+    matches = previous is not None and previous.lower() == candidate.lower()
+    if source.latest:
+        if previous is None:
+            message = f"pin saved at {candidate}"
+        elif matches:
+            message = f"pin unchanged at {candidate}"
+        else:
+            message = f"pin updated {previous} -> {candidate}"
+    elif matches:
+        message = f"fixed pin matches upstream at {candidate}"
+    else:
+        message = f"fixed pin {previous} differs from upstream {candidate}"
+    if source.checkout_update is not None:
+        message += f"; {_CHECKOUT_MESSAGES[source.checkout_update]}"
+    sys.stdout.write(f"{source.name}: {message}\n")

@@ -1,11 +1,15 @@
 """Read pinned templates and sync upstream Git repositories."""
 
+import logging
 import os
 import re
 import shutil
 import subprocess
+from enum import Enum, auto
 from pathlib import Path
+from uuid import uuid4
 
+_LOGGER = logging.getLogger(__name__)
 _UPSTREAMS = {
     "gitignore": "https://github.com/github/gitignore.git",
     "gitattributes": "https://github.com/gitattributes/gitattributes.git",
@@ -81,14 +85,14 @@ def read_source(name: str, checkout: Path, commit: str, path: str) -> bytes:
     return content.removesuffix(b"\n")
 
 
-def sync_source(name: str, checkout: Path, *, retain: bool = False) -> str:
+def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str, bool]:
     """Fetch the upstream's default tip, cloning the source if absent.
 
     With retain enabled, keep the commit under refs/gitstitch/pins/<full-sha>.
     Leave older refs in place for earlier locks and other manifests.
 
     Returns:
-        The full object ID of the upstream's default-branch candidate.
+        The full object ID of the upstream's default-branch candidate and whether it was cloned.
 
     Raises:
         ValueError: The source name is unknown.
@@ -121,38 +125,184 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> str:
         raise OSError(message) from error
     else:
         _require_root(checkout, context, env)
-        # An empty refmap prevents user-configured fetch destinations from being updated.
-        _git(
-            checkout,
-            context,
-            env,
-            "fetch",
-            "--refmap=",
-            "--no-tags",
-            "--no-prune",
-            "--no-recurse-submodules",
-            "--no-auto-maintenance",
-            "--write-fetch-head",
-            upstream,
-            "HEAD",
-        )
-        ref = "FETCH_HEAD"
+        # FETCH_HEAD is shared with other fetches in this checkout.
+        ref = f"refs/gitstitch/fetch/{uuid4().hex}"
 
-    resolved = _git(
-        checkout, context, env, "--no-replace-objects", "rev-parse", "--verify", f"{ref}^{{commit}}"
-    )
-    candidate = resolved.strip().decode("ascii")
-    if retain:
-        _git(
+    try:
+        if ref != "HEAD":
+            # An empty refmap prevents user-configured fetch destinations from being updated.
+            _git(
+                checkout,
+                context,
+                env,
+                "fetch",
+                "--refmap=",
+                "--no-tags",
+                "--no-prune",
+                "--no-recurse-submodules",
+                "--no-auto-maintenance",
+                "--no-write-fetch-head",
+                upstream,
+                f"HEAD:{ref}",
+            )
+        resolved = _git(
             checkout,
             context,
             env,
-            "update-ref",
-            "--no-deref",
-            f"refs/gitstitch/pins/{candidate}",
-            candidate,
+            "--no-replace-objects",
+            "rev-parse",
+            "--verify",
+            f"{ref}^{{commit}}",
         )
-    return candidate
+        candidate = resolved.strip().decode("ascii")
+        if retain:
+            _git(
+                checkout,
+                context,
+                env,
+                "update-ref",
+                "--no-deref",
+                f"refs/gitstitch/pins/{candidate}",
+                candidate,
+            )
+        return candidate, ref == "HEAD"
+    finally:
+        if ref != "HEAD":
+            _git(checkout, context, env, "update-ref", "--no-deref", "-d", ref)
+
+
+class CheckoutUpdate(Enum):
+    """Outcome of an optional source checkout update."""
+
+    AHEAD = auto()
+    CLONED = auto()
+    CURRENT = auto()
+    DETACHED = auto()
+    DIRTY = auto()
+    DIVERGED = auto()
+    FAST_FORWARDED = auto()
+    HIDDEN_PATHS = auto()
+    MERGE_FAILED = auto()
+    NON_DEFAULT_BRANCH = auto()
+    OPERATION_IN_PROGRESS = auto()
+    UNKNOWN_DEFAULT = auto()
+
+
+def update_checkout(name: str, checkout: Path, candidate: str) -> CheckoutUpdate:
+    """Fast-forward a source checkout to the verified candidate from sync.
+
+    Do not switch branches or otherwise modify the checkout concurrently. The final
+    HEAD check and Git's merge are separate operations.
+
+    Returns:
+        The checkout update outcome.
+    """
+    context = f"{name} source at {checkout}"
+    env = _git_environment()
+    env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="")
+    try:
+        return _update_checkout(checkout, context, env, candidate)
+    except (OSError, RuntimeError) as error:
+        _LOGGER.warning("%s", error)
+        return CheckoutUpdate.MERGE_FAILED
+
+
+def _update_checkout(
+    checkout: Path, context: str, env: dict[str, str], candidate: str
+) -> CheckoutUpdate:
+    branch = _git(checkout, context, env, "symbolic-ref", "-q", "HEAD", allowed_failure=1).strip()
+    blocked = _checkout_blocker(checkout, context, env, branch)
+    if blocked is not None:
+        return blocked
+    head = _git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
+    tip = candidate.encode("ascii")
+    if head == tip:
+        return CheckoutUpdate.CURRENT
+    base = _git(
+        checkout, context, env, "merge-base", head.decode("ascii"), candidate, allowed_failure=1
+    ).strip()
+    if base == tip:
+        return CheckoutUpdate.AHEAD
+    if base != head:
+        return CheckoutUpdate.DIVERGED
+    # shortcut: recheck HEAD before merge, but require exclusive access for atomicity.
+    current_head = _git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
+    current_branch = _git(
+        checkout, context, env, "symbolic-ref", "-q", "HEAD", allowed_failure=1
+    ).strip()
+    if current_head != head or current_branch != branch:
+        message = f"{context}: checkout HEAD changed before merge; skipped"
+        raise RuntimeError(message)
+    _git(
+        checkout,
+        context,
+        env,
+        "-c",
+        f"branch.{os.fsdecode(branch.removeprefix(b'refs/heads/'))}.mergeOptions=",
+        "-c",
+        "submodule.recurse=false",
+        "merge",
+        "--ff-only",
+        "--no-autostash",
+        "--no-overwrite-ignore",
+        candidate,
+    )
+    return CheckoutUpdate.FAST_FORWARDED
+
+
+def _checkout_blocker(
+    checkout: Path, context: str, env: dict[str, str], branch: bytes
+) -> CheckoutUpdate | None:
+    if not branch:
+        return CheckoutUpdate.DETACHED
+    origin_head = _git(
+        checkout,
+        context,
+        env,
+        "for-each-ref",
+        "--count=1",
+        "--format=%(refname) %(symref)",
+        "refs/remotes/origin/HEAD",
+    )
+    ref, _, default = origin_head.rstrip(b"\n").partition(b" ")
+    remote_prefix = b"refs/remotes/origin/"
+    if ref != b"refs/remotes/origin/HEAD" or not default.startswith(remote_prefix):
+        return CheckoutUpdate.UNKNOWN_DEFAULT
+    if branch != b"refs/heads/" + default.removeprefix(remote_prefix):
+        return CheckoutUpdate.NON_DEFAULT_BRANCH
+    return _worktree_blocker(checkout, context, env)
+
+
+def _worktree_blocker(checkout: Path, context: str, env: dict[str, str]) -> CheckoutUpdate | None:
+    git_dir = _git(checkout, context, env, "rev-parse", "--absolute-git-dir").removesuffix(b"\n")
+    metadata = Path(os.fsdecode(git_dir))
+    if any(
+        (metadata / marker).exists()
+        for marker in (
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-apply",
+            "rebase-merge",
+            "sequencer",
+        )
+    ):
+        return CheckoutUpdate.OPERATION_IN_PROGRESS
+    if _git(
+        checkout,
+        context,
+        env,
+        "status",
+        "--porcelain",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ):
+        return CheckoutUpdate.DIRTY
+    # A clean status is inconclusive for assume-unchanged or skip-worktree paths.
+    indexed = _git(checkout, context, env, "ls-files", "-v", "-z")
+    if any(entry[:1].islower() or entry.startswith(b"S ") for entry in indexed.split(b"\0")):
+        return CheckoutUpdate.HIDDEN_PATHS
+    return None
 
 
 def _git_environment() -> dict[str, str]:
@@ -175,7 +325,12 @@ def _require_root(checkout: Path, context: str, env: dict[str, str]) -> None:
 
 
 def _git(
-    cwd: Path | None, context: str, env: dict[str, str], *args: str, data: bytes | None = None
+    cwd: Path | None,
+    context: str,
+    env: dict[str, str],
+    *args: str,
+    data: bytes | None = None,
+    allowed_failure: int | None = None,
 ) -> bytes:
     git = shutil.which("git")
     if git is None:
@@ -191,6 +346,8 @@ def _git(
             check=True,
         )
     except subprocess.CalledProcessError as error:
+        if error.returncode == allowed_failure:
+            return b""
         detail = error.stderr.decode("utf-8", errors="replace").strip()
         message = f"{context}: git {' '.join(args)} failed ({error.returncode}): {detail}"
         raise RuntimeError(message) from error
