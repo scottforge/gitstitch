@@ -2,11 +2,11 @@
 
 import argparse
 import sys
+from dataclasses import dataclass
 from difflib import unified_diff
 from pathlib import Path
 
 from gitstitch.generate import (
-    CheckoutUpdate,
     PlannedOutput,
     SyncedSource,
     apply_generation,
@@ -14,6 +14,7 @@ from gitstitch.generate import (
     sync_sources,
 )
 from gitstitch.manifest import load_manifest
+from gitstitch.sources import CheckoutUpdate
 
 _CHECKOUT_MESSAGES = {
     CheckoutUpdate.AHEAD: "checkout skipped (local branch is ahead)",
@@ -31,22 +32,36 @@ _CHECKOUT_MESSAGES = {
 }
 
 
-def _parser() -> argparse.ArgumentParser:
+@dataclass
+class CLIArguments(argparse.Namespace):
+    """Parsed command-line arguments."""
+
+    manifest: Path = Path("gitstitch.toml")
+    command: str = ""
+    project: str | None = None
+    write: bool = False
+    pull: bool = False
+
+
+def _parser() -> CLIArguments:
     parser = argparse.ArgumentParser(prog="gitstitch", description=__doc__)
-    parser.add_argument("--manifest", type=Path, default=Path("gitstitch.toml"))
+    _ = parser.add_argument("--manifest", type=Path, default=CLIArguments().manifest)
     commands = parser.add_subparsers(dest="command", required=True)
+
     generate = commands.add_parser("generate", help="preview generated dotfiles")
-    generate.add_argument("project", nargs="?")
-    generate.add_argument("--write", action="store_true", help="apply the generated changes")
+    _ = generate.add_argument("project", nargs="?")
+    _ = generate.add_argument("--write", action="store_true", help="apply the generated changes")
+
     check = commands.add_parser("check", help="report missing or out-of-date dotfiles")
-    check.add_argument("project", nargs="?")
+    _ = check.add_argument("project", nargs="?")
+
     sync = commands.add_parser(
         "sync", help="fetch upstream candidates and save pins for latest sources"
     )
-    sync.add_argument(
+    _ = sync.add_argument(
         "--pull", action="store_true", help="fast-forward clean default-branch checkouts"
     )
-    return parser
+    return parser.parse_args(namespace=CLIArguments())
 
 
 def _show_diff(item: PlannedOutput) -> None:
@@ -62,9 +77,9 @@ def _show_diff(item: PlannedOutput) -> None:
         tofile=f"b/{label}",
     )
     for line in diff:
-        sys.stdout.write(line.encode("utf-8", errors="backslashreplace").decode("utf-8"))
+        print(line.encode("utf-8", errors="backslashreplace").decode("utf-8"), end="")
         if not line.endswith("\n"):
-            sys.stdout.write("\n\\ No newline at end of file\n")
+            print("\n\\ No newline at end of file")
 
 
 def main() -> int:
@@ -73,15 +88,23 @@ def main() -> int:
     Returns:
         The command's exit status.
     """
-    args = _parser().parse_args()
+    args = _parser()
     try:
-        return _run(args)
+        return run(args)
     except (OSError, RuntimeError, ValueError) as error:
-        sys.stderr.write(f"gitstitch: {error}\n")
+        print(f"gitstitch: {error}", file=sys.stderr)
         return 1
 
 
-def _run(args: argparse.Namespace) -> int:
+def run(args: CLIArguments) -> int:
+    """Run Gitstitch with the given arguments.
+
+    Args:
+        args: The command-line arguments.
+
+    Returns:
+        The command's exit status.
+    """
     manifest = load_manifest(args.manifest)
     if args.command == "sync":
         for source in sync_sources(manifest, pull=args.pull):
@@ -90,7 +113,7 @@ def _run(args: argparse.Namespace) -> int:
     plan = plan_generation(manifest, args.project)
     if args.command == "generate" and args.write:
         for path in apply_generation(plan):
-            sys.stdout.write(f"Updated {path}\n")
+            print(f"Updated {path}")
         return 0
     changed = [item for item in plan if item.change.changed]
     for item in changed:
@@ -115,4 +138,4 @@ def _show_sync(source: SyncedSource) -> None:
         message = f"fixed pin {previous} differs from upstream {candidate}"
     if source.checkout_update is not None:
         message += f"; {_CHECKOUT_MESSAGES[source.checkout_update]}"
-    sys.stdout.write(f"{source.name}: {message}\n")
+    print(f"{source.name}: {message}")
