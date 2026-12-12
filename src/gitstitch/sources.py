@@ -44,18 +44,18 @@ def read_source(name: str, checkout: Path, commit: str, path: str) -> bytes:
 
     env = _git_environment()
     for key in ("GIT_GLOB_PATHSPECS", "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS"):
-        env.pop(key, None)
+        _ = env.pop(key, None)
     # Block transport as a backstop for Git versions without GIT_NO_LAZY_FETCH.
     env.update(GIT_NO_LAZY_FETCH="1", GIT_NO_REPLACE_OBJECTS="1", GIT_ALLOW_PROTOCOL="")
     _require_root(checkout, context, env)
 
     pin_context = f"{context}: cannot resolve pinned commit"
-    verified = _git(checkout, pin_context, env, "rev-parse", "--verify", f"{commit}^{{commit}}")
+    verified = git(checkout, pin_context, env, "rev-parse", "--verify", f"{commit}^{{commit}}")
     if verified.strip() != commit.lower().encode("ascii"):
         message = f"{context}: pin does not name that exact commit object"
         raise ValueError(message)
 
-    entry = _git(
+    entry = git(
         checkout,
         context,
         env,
@@ -77,7 +77,7 @@ def read_source(name: str, checkout: Path, commit: str, path: str) -> bytes:
         raise ValueError(message)
 
     # Batch output identifies the actual object type without peeling or filtering it.
-    result = _git(checkout, context, env, "cat-file", "--batch", data=oid + b"\n")
+    result = git(checkout, context, env, "cat-file", "--batch", data=oid + b"\n")
     header, _, content = result.partition(b"\n")
     if not header.startswith(oid + b" blob "):
         message = f"{context}: regular blob {oid.decode('ascii')} unavailable or invalid"
@@ -108,7 +108,7 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str
     try:
         checkout.stat()
     except FileNotFoundError:
-        _git(
+        _ = git(
             None,
             context,
             env,
@@ -131,7 +131,7 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str
     try:
         if ref != "HEAD":
             # An empty refmap prevents user-configured fetch destinations from being updated.
-            _git(
+            _ = git(
                 checkout,
                 context,
                 env,
@@ -145,7 +145,7 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str
                 upstream,
                 f"HEAD:{ref}",
             )
-        resolved = _git(
+        resolved = git(
             checkout,
             context,
             env,
@@ -156,7 +156,7 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str
         )
         candidate = resolved.strip().decode("ascii")
         if retain:
-            _git(
+            _ = git(
                 checkout,
                 context,
                 env,
@@ -168,7 +168,7 @@ def sync_source(name: str, checkout: Path, *, retain: bool = False) -> tuple[str
         return candidate, ref == "HEAD"
     finally:
         if ref != "HEAD":
-            _git(checkout, context, env, "update-ref", "--no-deref", "-d", ref)
+            _ = git(checkout, context, env, "update-ref", "--no-deref", "-d", ref)
 
 
 class CheckoutUpdate(Enum):
@@ -210,15 +210,15 @@ def update_checkout(name: str, checkout: Path, candidate: str) -> CheckoutUpdate
 def _update_checkout(
     checkout: Path, context: str, env: dict[str, str], candidate: str
 ) -> CheckoutUpdate:
-    branch = _git(checkout, context, env, "symbolic-ref", "-q", "HEAD", allowed_failure=1).strip()
+    branch = git(checkout, context, env, "symbolic-ref", "-q", "HEAD", allowed_failure=1).strip()
     blocked = _checkout_blocker(checkout, context, env, branch)
     if blocked is not None:
         return blocked
-    head = _git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
+    head = git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
     tip = candidate.encode("ascii")
     if head == tip:
         return CheckoutUpdate.CURRENT
-    base = _git(
+    base = git(
         checkout, context, env, "merge-base", head.decode("ascii"), candidate, allowed_failure=1
     ).strip()
     if base == tip:
@@ -226,14 +226,14 @@ def _update_checkout(
     if base != head:
         return CheckoutUpdate.DIVERGED
     # shortcut: recheck HEAD before merge, but require exclusive access for atomicity.
-    current_head = _git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
-    current_branch = _git(
+    current_head = git(checkout, context, env, "rev-parse", "--verify", "HEAD").strip()
+    current_branch = git(
         checkout, context, env, "symbolic-ref", "-q", "HEAD", allowed_failure=1
     ).strip()
     if current_head != head or current_branch != branch:
         message = f"{context}: checkout HEAD changed before merge; skipped"
         raise RuntimeError(message)
-    _git(
+    _ = git(
         checkout,
         context,
         env,
@@ -255,7 +255,7 @@ def _checkout_blocker(
 ) -> CheckoutUpdate | None:
     if not branch:
         return CheckoutUpdate.DETACHED
-    origin_head = _git(
+    origin_head = git(
         checkout,
         context,
         env,
@@ -274,7 +274,7 @@ def _checkout_blocker(
 
 
 def _worktree_blocker(checkout: Path, context: str, env: dict[str, str]) -> CheckoutUpdate | None:
-    git_dir = _git(checkout, context, env, "rev-parse", "--absolute-git-dir").removesuffix(b"\n")
+    git_dir = git(checkout, context, env, "rev-parse", "--absolute-git-dir").removesuffix(b"\n")
     metadata = Path(os.fsdecode(git_dir))
     if any(
         (metadata / marker).exists()
@@ -288,7 +288,7 @@ def _worktree_blocker(checkout: Path, context: str, env: dict[str, str]) -> Chec
         )
     ):
         return CheckoutUpdate.OPERATION_IN_PROGRESS
-    if _git(
+    if git(
         checkout,
         context,
         env,
@@ -299,7 +299,7 @@ def _worktree_blocker(checkout: Path, context: str, env: dict[str, str]) -> Chec
     ):
         return CheckoutUpdate.DIRTY
     # A clean status is inconclusive for assume-unchanged or skip-worktree paths.
-    indexed = _git(checkout, context, env, "ls-files", "-v", "-z")
+    indexed = git(checkout, context, env, "ls-files", "-v", "-z")
     if any(entry[:1].islower() or entry.startswith(b"S ") for entry in indexed.split(b"\0")):
         return CheckoutUpdate.HIDDEN_PATHS
     return None
@@ -314,7 +314,7 @@ def _git_environment() -> dict[str, str]:
 
 def _require_root(checkout: Path, context: str, env: dict[str, str]) -> None:
     root_context = f"{context}: expected a Git checkout root"
-    root = _git(checkout, root_context, env, "rev-parse", "--show-toplevel")
+    root = git(checkout, root_context, env, "rev-parse", "--show-toplevel")
     try:
         resolved = checkout.resolve()
     except OSError as error:
@@ -324,7 +324,7 @@ def _require_root(checkout: Path, context: str, env: dict[str, str]) -> None:
         raise ValueError(root_context)
 
 
-def _git(
+def git(
     cwd: Path | None,
     context: str,
     env: dict[str, str],
@@ -332,13 +332,30 @@ def _git(
     data: bytes | None = None,
     allowed_failure: int | None = None,
 ) -> bytes:
-    git = shutil.which("git")
-    if git is None:
+    """Run Git with an explicit environment and contextual errors.
+
+    Args:
+        cwd: Working directory, or None to inherit the current directory.
+        context: Prefix for error messages.
+        env: Environment to pass to Git.
+        *args: Git arguments, excluding the executable.
+        data: Optional bytes to send to standard input.
+        allowed_failure: Exit status to treat as an empty result, if specified.
+
+    Returns:
+        The command's stdout as bytes, or empty bytes for an allowed failure.
+
+    Raises:
+        FileNotFoundError: Git is not on PATH.
+        RuntimeError: The command could not run or returned an unexpected status.
+    """
+    executable = shutil.which("git")
+    if executable is None:
         message = f"{context}: Git executable not found"
         raise FileNotFoundError(message)
     try:
         result = subprocess.run(
-            [str(Path(git).absolute()), *args],
+            [str(Path(executable).absolute()), *args],
             cwd=cwd,
             env=env,
             input=data,

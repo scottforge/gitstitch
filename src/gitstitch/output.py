@@ -2,6 +2,7 @@
 
 import os
 import stat
+import sys
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -44,14 +45,16 @@ class Change:
 
 
 def _fingerprint(info: os.stat_result) -> _Fingerprint:
+    """Return metadata that can be compared across path and descriptor stats."""
     # Reads can change atime; that should not invalidate a plan.
+    # Windows lstat reports creation time as ctime, while fstat reports change time.
     return (
         info.st_dev,
         info.st_ino,
         info.st_mode,
         info.st_size,
         info.st_mtime_ns,
-        info.st_ctime_ns,
+        info.st_birthtime_ns if sys.platform == "win32" else info.st_ctime_ns,
     )
 
 
@@ -107,12 +110,12 @@ def _stage(path: Path, data: bytes, pending: set[Path]) -> Path:
     with NamedTemporaryFile(dir=path.parent, prefix=f"{path.name}.", delete=False) as file:
         temporary = Path(file.name)
         pending.add(temporary)
-        file.write(data)
+        _ = file.write(data)
     return temporary
 
 
 def _install(temporary: Path, destination: Path, pending: set[Path]) -> None:
-    temporary.replace(destination)
+    _ = temporary.replace(destination)
     pending.remove(temporary)
 
 
@@ -125,7 +128,7 @@ def _restore(backup: Path, previous: Path | None) -> None:
     if previous is None:
         backup.unlink(missing_ok=True)
         return
-    previous.replace(backup)
+    _ = previous.replace(backup)
 
 
 def _replace_pair(

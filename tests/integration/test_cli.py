@@ -2,15 +2,18 @@
 
 import os
 import re
-import shlex
-import shutil
 import tomllib
 from textwrap import dedent
 from typing import TYPE_CHECKING
 
 import pytest
 
+from gitstitch import cli, sources
+
 if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
     from .conftest import Workspace
 
 
@@ -43,17 +46,35 @@ def track_latest_ignore(workspace: Workspace) -> None:
     workspace.manifest.write_text(manifest.replace(workspace.pin, "latest"), encoding="utf-8")
 
 
-def wrap_git(workspace: Workspace, monkeypatch: pytest.MonkeyPatch, script: str) -> None:
-    git = shutil.which("git", path=workspace.env["PATH"])
-    assert git is not None
-    wrapper = workspace.cwd / "git"
-    wrapper.write_text(
-        f"#!/bin/sh\nset -e\ngit={shlex.quote(git)}\n{dedent(script)}", encoding="utf-8"
-    )
-    wrapper.chmod(0o755)
-    monkeypatch.setitem(
-        workspace.env, "PATH", f"{workspace.cwd}{os.pathsep}{workspace.env['PATH']}"
-    )
+def run_sync_pull(
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+    after_git: Callable[[tuple[str, ...]], None],
+) -> int:
+    real_git = sources.git
+    checkout = workspace.source.resolve()
+
+    def intercept_git(
+        cwd: Path | None,
+        context: str,
+        env: dict[str, str],
+        *args: str,
+        data: bytes | None = None,
+        allowed_failure: int | None = None,
+    ) -> bytes:
+        result = real_git(cwd, context, env, *args, data=data, allowed_failure=allowed_failure)
+        if cwd == checkout:
+            after_git(args)
+        return result
+
+    monkeypatch.setattr(sources, "git", intercept_git)
+    for key in tuple(os.environ):
+        if key.startswith("GIT_") and key not in workspace.env:
+            monkeypatch.delenv(key)
+    for key, value in workspace.env.items():
+        if key.startswith("GIT_"):
+            monkeypatch.setenv(key, value)
+    return cli.run(cli.CLIArguments(manifest=workspace.manifest, command="sync", pull=True))
 
 
 @pytest.mark.parametrize("explicit_manifest", [True, False], ids=["explicit", "default"])
@@ -448,30 +469,22 @@ def test_sync_pull_fast_forwards_to_saved_canonical_candidate(workspace: Workspa
 
 
 def test_sync_pull_ignores_fetch_head_from_another_fetch(
-    workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     track_latest_ignore(workspace)
     candidate = advance_ignore_remote(workspace)
     # Fetching origin/main here fetches the candidate too; use an older branch instead.
     origin = workspace.source.parent / "ignore origin"
     workspace.git(origin, "branch", "older", workspace.pin)
-    wrap_git(
-        workspace,
-        monkeypatch,
-        """\
-        if [ "$1" = fetch ] && [ "${PWD##*/}" = 'ignore checkout' ]; then
-            "$git" "$@"
-            exec "$git" fetch --write-fetch-head origin older
-        else
-            exec "$git" "$@"
-        fi
-        """,
+
+    def fetch_older(args: tuple[str, ...]) -> None:
+        if args[:1] == ("fetch",):
+            workspace.git(workspace.source, "fetch", "--write-fetch-head", "origin", "older")
+
+    assert run_sync_pull(workspace, monkeypatch, fetch_older) == 0
+    assert (
+        f"gitignore: pin saved at {candidate}; checkout fast-forwarded" in capsys.readouterr().out
     )
-
-    result = workspace.run("sync", "--pull")
-
-    assert result.returncode == 0, result
-    assert f"gitignore: pin saved at {candidate}; checkout fast-forwarded" in result.stdout
     assert (
         workspace.git(workspace.source, "rev-parse", "FETCH_HEAD").stdout.strip() == workspace.pin
     )
@@ -509,29 +522,24 @@ def test_sync_pull_reports_preflight_git_failure_and_updates_other_source(
 
 @pytest.mark.parametrize("change", ["branch", "sha"])
 def test_sync_pull_rechecks_head_after_ancestry_check(
-    workspace: Workspace, monkeypatch: pytest.MonkeyPatch, change: str
+    workspace: Workspace,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+    change: str,
 ) -> None:
     intermediate = advance_ignore_remote(workspace)
     origin = workspace.source.parent / "ignore origin"
     workspace.git(origin, "commit", "--allow-empty", "-m", "Advance remote again")
-    command = "switch -c topic" if change == "branch" else f"reset --hard {intermediate}"
-    wrap_git(
-        workspace,
-        monkeypatch,
-        f"""\
-        if [ "$1" = merge-base ] && [ "${{PWD##*/}}" = 'ignore checkout' ]; then
-            "$git" "$@"
-            exec "$git" {command} >&2
-        fi
-        exec "$git" "$@"
-        """,
-    )
+    command = ("switch", "-c", "topic") if change == "branch" else ("reset", "--hard", intermediate)
 
-    result = workspace.run("sync", "--pull")
+    def change_head(args: tuple[str, ...]) -> None:
+        if args[:1] == ("merge-base",):
+            workspace.git(workspace.source, *command)
 
-    assert result.returncode == 0, result
-    assert "checkout fast-forwarded" not in result.stdout
-    assert "checkout HEAD changed before merge" in result.stderr
+    assert run_sync_pull(workspace, monkeypatch, change_head) == 0
+    assert "checkout fast-forwarded" not in capsys.readouterr().out
+    assert "checkout HEAD changed before merge" in caplog.text
     expected_branch, expected_tip = (
         ("topic", workspace.pin) if change == "branch" else ("main", intermediate)
     )
