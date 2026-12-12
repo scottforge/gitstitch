@@ -58,7 +58,7 @@ gitignore.append_sections = [
     { path = 'Global/Vim.gitignore' },
     { heading = 'Visual Studio Code', path = 'Global/VisualStudioCode.gitignore', remove = [
         '# Visual Studio Code'
-    ], replace = { '!.vscode/settings.json' = '# !.vscode/settings.json' } },
+    ], replace = { '!.vscode/settings.json' = '!.vscode/settings.jsonc', '!*.code-workspace' = '*.code-workspace' } },
     { blank_lines_before = 1, text = '''
 # Local History for Visual Studio Code
 .history/

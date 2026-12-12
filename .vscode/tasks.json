@@ -27,7 +27,8 @@
         "run",
         "--locked",
         "gitstitch",
-        "check"
+        "check",
+        "gitstitch"
       ],
       "command": "uv",
       "label": "Run gitstitch check",
@@ -40,7 +41,8 @@
         "--locked",
         "gitstitch",
         "generate",
-        "--write"
+        "--write",
+        "gitstitch"
       ],
       "command": "uv",
       "label": "Run gitstitch generate (write)",

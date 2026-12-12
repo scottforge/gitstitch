@@ -31,8 +31,8 @@ The `sync` command downloads the latest templates from GitHub and updates the lo
 To sync and preview templates, run the following commands:
 ```bash
 uv sync --locked
-uv run gitstitch sync
-uv run gitstitch check
+uv run gitstitch sync gitstitch
+uv run gitstitch check gitstitch
 ```
 
 > Source checkouts default to `../gitignore` and `../gitattributes`, relative to the manifest.
@@ -43,7 +43,7 @@ uv run gitstitch check
 
 To write the templates to the target repository, run:
 ```bash
-uv run gitstitch generate <target> --write
+uv run gitstitch generate --write gitstitch
 ```
 
 > Omit the project `<target>` name to select every project in the manifest.

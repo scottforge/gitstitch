@@ -17,6 +17,7 @@
     "python.testing.unittestEnabled": false,
     "ty.disableLanguageServices": true,  // Disabled. Conflicts with `basedpyright` and `pylance`
     "files.exclude": {
+        ".coverage*": true,
         "**/*cache*/": true,
         "**/.gitlab-ci-local/": true,
         "**/.venv/": true,
