@@ -1,24 +1,29 @@
 # Agent workflow
 
-## Logging and CLI output
+## CLI and generated files
 
-- The entry point is `gitstitch.main:main`.
-- Use `logging.getLogger(__name__)` for messages and diagnostics. Use `DEBUG` for tracing, `INFO` for routine messages, and `WARNING` for recoverable problems. Do not use `print()` or `sys.stdout.write()` for diagnostics.
-- Log exception details and tracebacks at `ERROR` with `logger.exception()`. Use `CRITICAL` for a brief fatal-failure notice without a traceback so it stays terse at `--log-level CRITICAL`.
-- Keep end-user output on stdout regardless of log level and diagnostics on stderr. `argparse` handles help and usage exits.
+- The installed entry point is `gitstitch.cli:main`. Keep diffs and status output on stdout and CLI errors on stderr.
+- `manifest.py` resolves profile inheritance and paths relative to the manifest. `generate.py` plans all selected outputs through `sources.py` and `render.py` before `output.py` writes any. The batch is not atomic if a later write fails.
+- `check` and `generate` read pinned Git objects, not working-tree files.
+  The lock records commit IDs only. Those objects must already exist in the local source checkouts (`../gitignore` and `../gitattributes` by default, relative to the manifest).
+- Only `sync` uses the network. It can advance `commit = 'latest'` pins in the committed `gitstitch.toml.lock`, changing what `check` compares against.
+  `sync --pull` also attempts to fast-forward source working trees. A dirty checkout can be skipped even when the pin advances.
+- Use `uv run gitstitch check gitstitch` to check only this repo (exit 1 on drift or error).
+  `generate` only previews unless given `--write`. Omitting the profile selects all destinations, including the sibling `../template-python` in the root manifest.
+  Put `--manifest PATH` before the subcommand when using a fixture manifest.
 
 ## Python and tooling
 
 - Read the [style guide](docs/spec/style-guide.md) before editing Python. Target Python 3.14 even though CI also tests 3.15.
-- Write complete google-style docstrings to all functions and methods in `src/` and `scripts/`, even if they are private.
-- Follow the [exceptions policy](docs/tool-decisions.md#exceptions-policy) instead of weakening checks to pass. CI uses ty, while the provided VS Code settings use BasedPyright for extra feedback. For example, use `_ =` when deliberately discarding a call result that BasedPyright flags.
+- Write complete Google-style docstrings for functions and methods in `src/`, including private ones.
+- Follow the [exceptions policy](docs/tool-decisions.md#exceptions-policy): put narrow exceptions in `pyproject.toml`. CI uses ty, while the supplied VS Code settings use BasedPyright.
+- Log exception details and tracebacks at `ERROR` with `logger.exception()`. Use `CRITICAL` for a brief fatal-failure notice without a traceback so it stays terse at `--log-level CRITICAL`.
 
 ## Setup and verification
 
-- Use `uv sync` and `uv run` for local work. CI and installed prek hooks use `--locked`, so run `uv sync` if the lockfile is stale.
-- Integration tests need the installed commands on `PATH`. Run them through `uv run pytest tests/integration/`, or focus on a unit test with `uv run pytest tests/unit/test_<module>.py::test_<function>`.
-- Match [CI coverage](.github/workflows/test.yml) with `uv run pytest --cov --cov-report=term-missing`. The 80% coverage gate includes branches in `src/` and `scripts/`.
-- Run `uv run prek run --all-files --stage pre-commit` for local checks. Use `--stage pre-push` to include the unit and integration test hooks. Either stage can apply fixes, unlike CI's Ruff and ty commands.
+- For local development, use `uv sync` and `uv run` without `--locked`.
+- Focused test: `uv run pytest tests/unit/test_manifest.py::test_project_inherits_outputs_through_forward_references`. Run `uv run pytest tests/integration` for CLI tests. They need Git and the installed console script, but use temporary local Git origins without network access.
+- Match [CI's 80% coverage gate](.github/workflows/test.yml) with `uv run pytest --cov --cov-report=term-missing`. Coverage includes branches and CLI subprocesses.
+- `uv run prek run --all-files --stage pre-commit` can apply Ruff and ty fixes. Switch to `--stage pre-push` to include both test suites. For non-mutating Python checks, use `uv run` with `ruff check`, `ruff format --check`, and `ty check`.
 - Run `uv run prek validate-config prek.toml` after hook edits. For workflow edits, run `uv run prek run actionlint --all-files --stage pre-commit`.
-- For packaging changes, run `uv lock --check`, `uv build --no-sources`, then `uv run twine check --strict "dist/*"`. Follow the [Build workflow](.github/workflows/build.yml) to smoke-test the wheel from a fresh venv outside the checkout.
-- Preview a rename with `uv run scripts/rename_project.py new-project-name`. Test `--write` in a disposable clean Git checkout because it rewrites tracked files and moves the package directory. See the [rename spec](docs/spec/rename-project.md).
+- For packaging changes, run `uv lock --check`, `uv build --no-sources`, then `uv run twine check --strict "dist/*"`. The [build workflow](.github/workflows/build.yml) smoke-tests the installed wheel in a fresh venv from outside the checkout.
