@@ -1,0 +1,138 @@
+{
+  "tasks": [
+    {
+      "args": [
+        "sync",
+      ],
+      "command": "uv",
+      "label": "Sync",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "gitstitch",
+        "sync",
+        "--pull"
+      ],
+      "command": "uv",
+      "label": "Run gitstitch sync (pull)",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "gitstitch",
+        "check"
+      ],
+      "command": "uv",
+      "label": "Run gitstitch check",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "gitstitch",
+        "generate",
+        "--write"
+      ],
+      "command": "uv",
+      "label": "Run gitstitch generate (write)",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "pytest",
+        "--cov",
+        "--cov-report=term-missing"
+      ],
+      "command": "uv",
+      "group": {
+        "isDefault": true,
+        "kind": "test"
+      },
+      "label": "Test",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": ["build", "--no-sources"],
+      "command": "uv",
+      "label": "Build distributions",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": ["run", "--locked", "twine", "check", "--strict", "dist/*"],
+      "command": "uv",
+      "dependsOn": "Build distributions",
+      "label": "Check distributions",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "prek",
+        "install"
+      ],
+      "command": "uv",
+      "label": "Prek: Install hooks",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "prek",
+        "run",
+        "--all-files",
+        "--stage",
+        "pre-commit"
+      ],
+      "command": "uv",
+      "label": "Prek: Run pre-commit (lint)",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "prek",
+        "run",
+        "--all-files",
+        "--stage",
+        "pre-push"
+      ],
+      "command": "uv",
+      "label": "Prek: Run pre-push (lint + tests)",
+      "problemMatcher": [],
+      "type": "process"
+    },
+    {
+      "args": [
+        "run",
+        "--locked",
+        "prek",
+        "uninstall"
+      ],
+      "command": "uv",
+      "label": "Prek: Uninstall hooks",
+      "problemMatcher": [],
+      "type": "process"
+    }
+  ],
+  "version": "2.0.0"
+}

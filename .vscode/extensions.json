@@ -1,0 +1,15 @@
+{
+  // Language servers can conflict, so only choose one to enable and disable the others.
+  // The recommended language server is `basedpyright` compared to `ty` and `pylance`.
+  "recommendations": [
+    "astral-sh.ty",  // Type checker and language server
+    "charliermarsh.ruff",  // Linter and code formatter
+    "detachhead.basedpyright",  // Type checker and language server
+    "ms-python.debugpy",  // Debugger
+    "ms-python.python",   // MS Python interpreter
+    // "ms-python.vscode-pylance",  // Proprietary type checker and language server
+    "ms-python.vscode-python-envs",  // Python environment management
+    "redhat.vscode-yaml",
+    "tamasfe.even-better-toml",
+  ]
+}

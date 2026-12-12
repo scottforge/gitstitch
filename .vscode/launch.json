@@ -1,0 +1,14 @@
+{
+  "configurations": [
+    {
+      "args": [],
+      "console": "integratedTerminal",
+      "module": "gitstitch.main",
+      "name": "Debug CLI",
+      "python": "${command:python.interpreterPath}",
+      "request": "launch",
+      "type": "debugpy"
+    }
+  ],
+  "version": "0.2.0"
+}

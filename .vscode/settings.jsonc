@@ -1,0 +1,40 @@
+// Common settings for VS Code. Copy this file to `.vscode/settings.json` to enable them.
+{
+    // Language servers can conflict, so only `basedpyright` is enabled while `pylance` and `ty` are disabled.
+    "basedpyright.analysis.autoSearchPaths": true,
+    "basedpyright.analysis.useLibraryCodeForTypes": true,
+    "basedpyright.disableLanguageServices": false,  // Enabled. Conflicts with `pylance` and `ty`
+    "git.commandsToLog": ["push"],  // To show prek hook output in the terminal when `git push` is run.
+    "python.analysis.typeCheckingMode": "off",  // Disabled. Conflicts with `basedpyright` and `ty`
+    "python.defaultInterpreterPath": "${workspaceFolder}/.venv",
+    "python.envFile": "${workspaceFolder}/.env",
+    "python.languageServer": "None",  // Disabled. Conflicts with `basedpyright` and `ty`
+    "python.testing.pytestArgs": [
+        "--cov",
+        "--cov-report=term-missing"
+    ],
+    "python.testing.pytestEnabled": true,
+    "python.testing.unittestEnabled": false,
+    "ty.disableLanguageServices": true,  // Disabled. Conflicts with `basedpyright` and `pylance`
+    "files.exclude": {
+        "**/*cache*/": true,
+        "**/.gitlab-ci-local/": true,
+        "**/.venv/": true,
+        "**/__pycache__": true,
+        "**/*.egg-info": true,
+        "**/build/": true,
+        "**/node_modules/": true,
+        "**/target/": true
+    },
+    "files.watcherExclude": {
+        "**/*cache*/": true,
+        "**/.git/": true,
+        "**/.gitlab-ci-local/": true,
+        "**/.venv/": true,
+        "**/*.egg-info/": true,
+        "**/build/": true,
+        "**/node_modules/": true,
+        "**/target/": true,
+        "htmlcov/**": true
+    }
+}
