@@ -2,7 +2,24 @@
 
 Merge `.gitignore` and `.gitattributes` templates from upstream sources into your own projects.
 
-## Features
+- The `.gitattributes` file is based on curated [GitHub gitattributes templates](https://github.com/gitattributes/gitattributes).
+- The `.gitignore` file is based on curated [GitHub gitignore templates](https://github.com/github/gitignore).
+- Most templates are copied verbatim, with minimal modifications where necessary.
+
+## Contributing
+
+Contributions are welcome!
+Please see [CONTRIBUTING.md](CONTRIBUTING.md) to get started.
+
+## Usage
+
+Configuration is stored in `gitstitch.toml` in the root of the repository.
+
+Install the required Python version and dependencies:
+```bash
+uv python install 3.14
+uv sync
+```
 
 ### Sync
 
@@ -30,64 +47,6 @@ uv run gitstitch generate <target> --write
 ```
 
 > Omit the project `<target>` name to select every project in the manifest.
-
-## Usage
-
-Configuration is stored in `gitstitch.toml` in the root of the repository.
-
-Install the required Python version and project dependencies, then run the project:
-```bash
-uv python install 3.14
-uv sync
-uv run template-python
-```
-
-## Development
-
-### Testing
-
-Run the test suite with coverage reporting:
-```bash
-uv run pytest --cov=src --cov-report=term-missing
-```
-
-### Linting
-
-Check for formatting, linting, and type issues with:
-```bash
-uv run ruff format --check
-uv run ruff check
-uv run ty check
-```
-
-Apply available automatic fixes:
-```bash
-uv run ruff format
-uv run ruff check --fix
-uv run ty check --fix
-```
-
-> Some issues may require manual fixes.
-
-### Prek hooks
-
-Several hooks are configured in `prek.toml`:
-- The `pre-commit` hook runs Ruff formatting, Ruff linting, and type checks.
-- The `pre-push` hook runs tests before pushing to the remote repository.
-
-Validate and install all hooks with:
-```bash
-uv run prek validate-config prek.toml
-uv run prek install
-```
-
-To run all hooks manually:
-```bash
-# Check all existing files
-uv run prek run --all-files
-```
-uv run pre-commit run --all-files
-```
 
 ## License
 
