@@ -1,0 +1,46 @@
+name: Quality
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality:
+    name: Quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: '0.13.7'
+          python-version: '3.14'
+          enable-cache: true
+      - name: Install locked dependencies
+        run: uv sync --locked
+      - name: Validate prek hook configuration
+        run: uv run --locked prek validate-config prek.toml
+      - name: Run built-in prek hooks and actionlint
+        env:
+          SKIP: ruff-check,ruff-format,ty
+        run: uv run --locked prek run --all-files --stage pre-commit
+      # CI should run lint checks, but not auto-fix them.
+      - name: Run Ruff check
+        run: uv run --locked ruff check
+      - name: Run Ruff formatting
+        run: uv run --locked ruff format --check
+      - name: Run ty type checking
+        run: uv run --locked ty check
+      # Tests should only be run in the test workflow, not here.
