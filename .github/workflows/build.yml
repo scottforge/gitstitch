@@ -57,7 +57,17 @@ jobs:
           uv pip install --python "$RUNNER_TEMP/wheel-venv/bin/python" dist/*.whl
       - name: Smoke-test installed CLI outside the checkout
         working-directory: ${{ runner.temp }}
-        run: '"$RUNNER_TEMP/wheel-venv/bin/gitstitch" check'
+        run: |
+          cat > "$RUNNER_TEMP/gitstitch.toml" <<'EOF'
+          [profiles.smoke]
+          path = 'smoke'
+
+          [profiles.smoke.gitignore]
+          sections = [{ text = 'smoke' }]
+          EOF
+          mkdir -p "$RUNNER_TEMP/smoke"
+          "$RUNNER_TEMP/wheel-venv/bin/gitstitch" --manifest "$RUNNER_TEMP/gitstitch.toml" generate --write smoke
+          "$RUNNER_TEMP/wheel-venv/bin/gitstitch" --manifest "$RUNNER_TEMP/gitstitch.toml" check smoke
       - name: Upload distributions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
