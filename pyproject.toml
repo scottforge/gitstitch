@@ -75,11 +75,11 @@ select = [
     "restriction", # Specific prohibitions
 ]
 ignore = [
-    "incorrect-blank-line-before-class",  # Conflicts with blank-line-before-class
-    "missing-blank-line-after-last-section",
+    "incorrect-blank-line-before-class-docstring",  # Conflicts with blank-line-before-class
+    "missing-blank-line-after-last-docstring-section",
     "missing-copyright-notice",
     "missing-trailing-comma",
-    "multi-line-summary-second-line",  # Conflicts with multi-line-summary-first-line
+    "multiline-docstring-summary-on-first-line",  # Conflicts with multi-line-summary-first-line
 ]
 
 [tool.ruff.lint.per-file-ignores]
