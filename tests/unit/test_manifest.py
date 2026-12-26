@@ -61,6 +61,116 @@ def test_project_inherits_outputs_through_forward_references(tmp_path: Path) -> 
     assert [section.text for section in output.sections] == ["base section"]
 
 
+def test_gitignore_bundles_expand_in_place_with_the_consuming_output_spacing(
+    tmp_path: Path,
+) -> None:
+    manifest = _load(
+        tmp_path,
+        """
+        [profiles.base]
+        path = "base"
+
+        [profiles.base.gitignore]
+        blank_lines_before = 4
+        sections = [{ text = "before" }, { use = "editor" }, { text = "after" }]
+
+        [profiles.app]
+        extends = "base"
+        path = "app"
+
+        [profiles.app.gitignore]
+        blank_lines_before = 1
+        append_sections = [{ use = "editor" }, { text = "last" }]
+
+        [profiles.replaced]
+        extends = "base"
+        path = "replaced"
+
+        [profiles.replaced.gitignore]
+        sections = [{ use = "editor" }]
+
+        [gitignore_bundles]
+        editor = [
+            { path = "Global/Editor.gitignore", heading = "Editor", remove = ["# Editor"] },
+            { text = "!settings.json", blank_lines_before = 0 },
+        ]
+        """,
+    )
+
+    base = manifest.projects["base"].outputs[".gitignore"].sections
+    assert [section.blank_lines_before for section in base] == [4, 4, 0, 4]
+    app = manifest.projects["app"].outputs[".gitignore"].sections
+    assert [(section.path, section.text, section.blank_lines_before) for section in app] == [
+        (None, "before", 1),
+        ("Global/Editor.gitignore", None, 1),
+        (None, "!settings.json", 0),
+        (None, "after", 1),
+        ("Global/Editor.gitignore", None, 1),
+        (None, "!settings.json", 0),
+        (None, "last", 1),
+    ]
+    assert app[1].heading == "Editor"
+    assert app[1].overrides == (("# Editor", None),)
+    assert manifest.projects["replaced"].outputs[".gitignore"].sections == base[1:3]
+
+
+@pytest.mark.parametrize(
+    ("toml", "message"),
+    [
+        ("gitignore_bundles = []", r"gitignore_bundles: expected a table"),
+        ("[gitignore_bundles]\nunused = {}", r"gitignore_bundles\.unused: expected an array"),
+        ("[gitignore_bundles]\nunused = [42]", r"gitignore_bundles\.unused\[0\]: expected a table"),
+        (
+            '[gitignore_bundles]\nunused = [{ path = "../bad" }]',
+            r"gitignore_bundles\.unused\[0\]\.path: expected a safe",
+        ),
+        (
+            '[gitignore_bundles]\nother = []\nunused = [{ use = "other" }]',
+            r"gitignore_bundles\.unused\[0\]: unknown key\(s\): use",
+        ),
+    ],
+)
+def test_invalid_unused_gitignore_bundles_report_the_definition(
+    tmp_path: Path, toml: str, message: str
+) -> None:
+    with pytest.raises(ManifestError, match=message):
+        _load(tmp_path, toml)
+
+
+@pytest.mark.parametrize(
+    ("output", "declaration", "message"),
+    [
+        (
+            "gitignore",
+            'sections = [{ text = "first" }, { use = "missing" }]',
+            r"gitignore\.sections\[1\]\.use: unknown gitignore bundle 'missing'",
+        ),
+        (
+            "gitignore",
+            "append_sections = [{ use = 42 }]",
+            r"gitignore\.append_sections\[0\]\.use: expected a string",
+        ),
+        (
+            "gitignore",
+            'sections = [{ use = "editor", text = "extra" }]',
+            r"gitignore\.sections\[0\]: unknown key\(s\): text",
+        ),
+        (
+            "gitattributes",
+            'append_sections = [{ use = "editor" }]',
+            r"gitattributes\.append_sections\[0\]: unknown key\(s\): use",
+        ),
+    ],
+)
+def test_invalid_bundle_references_report_the_declaring_profile(
+    tmp_path: Path, output: str, declaration: str, message: str
+) -> None:
+    with pytest.raises(ManifestError, match=rf"profiles\.base\.{message}"):
+        _load(
+            tmp_path, f"[gitignore_bundles]\neditor = []\n[profiles.base.{output}]\n{declaration}"
+        )
+
+
 def test_sections_replace_and_append_in_ancestor_order(tmp_path: Path) -> None:
     manifest = _load(
         tmp_path,

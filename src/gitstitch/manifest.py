@@ -115,6 +115,7 @@ _MAX_BLANK_LINES = 1000
 _HEX_COMMIT = re.compile(r"(?:[0-9a-fA-F]{40}|[0-9a-fA-F]{64})\Z")
 type _Table = dict[str, object]
 type _OutputTables = dict[str, _Table]
+type _Bundles = dict[str, list[object]]
 
 
 class ManifestError(ValueError):
@@ -141,7 +142,7 @@ def load_manifest(path: Path) -> Manifest:
     except (OSError, tomllib.TOMLDecodeError) as error:
         raise ManifestError(str(manifest_path), str(error)) from error
     root = _table(data, "manifest")
-    _keys(root, {"sources", "profiles"}, "manifest")
+    _keys(root, {"sources", "profiles", "gitignore_bundles"}, "manifest")
 
     sources: dict[str, Source] = {}
     raw_sources = _table(root.get("sources", {}), "sources")
@@ -158,13 +159,26 @@ def load_manifest(path: Path) -> Manifest:
             _resolve(manifest_path.parent, checkout, f"sources.{name}.checkout"), commit
         )
 
-    projects = _parse_projects(root.get("profiles", {}), manifest_path.parent)
+    bundles = _parse_bundles(root.get("gitignore_bundles", {}))
+    projects = _parse_projects(root.get("profiles", {}), manifest_path.parent, bundles)
     return Manifest(sources, projects, manifest_path.with_name(f"{manifest_path.name}.lock"))
 
 
-def _parse_projects(raw: object, base: Path) -> dict[str, Project]:
+def _parse_bundles(raw: object) -> _Bundles:
+    bundles: _Bundles = {}
+    for name, value in _named_tables(raw, "gitignore_bundles").items():
+        where = f"gitignore_bundles.{name}"
+        sections = _section_list(value, where)
+        for index, item in enumerate(sections):
+            _parse_section(item, f"{where}[{index}]", 2)
+        # Retain raw spacing so omitted values can inherit from the consuming output.
+        bundles[name] = sections
+    return bundles
+
+
+def _parse_projects(raw: object, base: Path, bundles: _Bundles) -> dict[str, Project]:
     raw_profiles = _named_tables(raw, "profiles")
-    profiles = _resolve_profiles(raw_profiles)
+    profiles = _resolve_profiles(raw_profiles, bundles)
     projects: dict[str, Project] = {}
     for name, value in raw_profiles.items():
         where = f"profiles.{name}"
@@ -173,7 +187,9 @@ def _parse_projects(raw: object, base: Path) -> dict[str, Project]:
             path_key = f"{where}.path"
             destination = _resolve(base, _string(entry["path"], path_key), path_key)
             outputs = {
-                f".{key}": _parse_output(table, f"{where}.{key}")
+                f".{key}": _parse_output(
+                    table, f"{where}.{key}", bundles if key == "gitignore" else None
+                )
                 for key, table in profiles[name].items()
             }
             projects[name] = Project(destination, outputs)
@@ -190,7 +206,7 @@ def _regular_lock_exists(path: Path) -> bool:
     return True
 
 
-def _resolve_profiles(raw: _Table) -> dict[str, _OutputTables]:
+def _resolve_profiles(raw: _Table, bundles: _Bundles) -> dict[str, _OutputTables]:
     resolved: dict[str, _OutputTables] = {}
     for name in raw:
         chain: dict[str, _Table] = {}
@@ -208,7 +224,7 @@ def _resolve_profiles(raw: _Table) -> dict[str, _OutputTables]:
 
         inherited = resolved[current] if current is not None else {}
         for child in reversed(chain):
-            inherited = _merge_outputs(chain[child], f"profiles.{child}", inherited)
+            inherited = _merge_outputs(chain[child], f"profiles.{child}", inherited, bundles)
             resolved[child] = inherited
     return resolved
 
@@ -223,14 +239,16 @@ def _profile_parent(entry: _Table, where: str, names: Collection[str]) -> str | 
     return parent
 
 
-def _merge_outputs(entry: _Table, where: str, inherited: _OutputTables) -> _OutputTables:
+def _merge_outputs(
+    entry: _Table, where: str, inherited: _OutputTables, bundles: _Bundles
+) -> _OutputTables:
     outputs = inherited.copy()
     for key in entry:
         if key in _OUTPUTS:
             location = f"{where}.{key}"
             table = _table(entry[key], location)
             # Validate declarations at their origin, even if no project uses them.
-            _parse_output(table, location)
+            _parse_output(table, location, bundles if key == "gitignore" else None)
             merged = outputs.get(key, {}) | table
             if "append_sections" in table:
                 sections = _section_list(merged.get("sections", []), f"{location}.sections")
@@ -242,7 +260,7 @@ def _merge_outputs(entry: _Table, where: str, inherited: _OutputTables) -> _Outp
     return outputs
 
 
-def _parse_output(raw: object, where: str) -> Output:
+def _parse_output(raw: object, where: str, bundles: _Bundles | None) -> Output:
     table = _table(raw, where)
     _keys(
         table,
@@ -258,11 +276,31 @@ def _parse_output(raw: object, where: str) -> Output:
     spacing_key = f"{where}.blank_lines_before"
     spacing = _blank_lines_before(table.get("blank_lines_before", 2), spacing_key)
     sections = tuple(
-        _parse_section(item, f"{where}.{key}[{index}]", spacing)
+        section
         for key in ("sections", "append_sections")
         for index, item in enumerate(_section_list(table.get(key, []), f"{where}.{key}"))
+        for section in _expand_section(item, f"{where}.{key}[{index}]", spacing, bundles)
     )
     return Output(header, tail, sections, header_style)
+
+
+def _expand_section(
+    raw: object, where: str, spacing: int, bundles: _Bundles | None
+) -> tuple[SectionConfig, ...]:
+    if bundles is None or not isinstance(raw, dict) or "use" not in raw:
+        return (_parse_section(raw, where, spacing),)
+
+    table = _table(raw, where)
+    _keys(table, {"use"}, where)
+    use_key = f"{where}.use"
+    name = _string(table["use"], use_key)
+    if name not in bundles:
+        detail = f"unknown gitignore bundle {name!r}"
+        raise ManifestError(use_key, detail)
+    return tuple(
+        _parse_section(item, f"gitignore_bundles.{name}[{index}]", spacing)
+        for index, item in enumerate(bundles[name])
+    )
 
 
 def _section_list(raw: object | list[object], where: str) -> list[object]:

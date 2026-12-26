@@ -23,12 +23,13 @@ uv sync
 
 ### Sync
 
-The `sync` command downloads the latest templates from GitHub and updates the local cache.
+The `sync` command fetches upstream templates and reports commit IDs with pin status.
+By default, working trees are untouched, unless `--pull` is passed.
 
-- The `.gitignore` file is based on curated [GitHub gitignore templates](https://github.com/github/gitignore).
 - The `.gitattributes` file is based on curated [GitHub gitattributes templates](https://github.com/gitattributes/gitattributes).
+- The `.gitignore` file is based on curated [GitHub gitignore templates](https://github.com/github/gitignore).
 
-To sync and preview templates, run the following commands:
+To sync and preview templates for the `gitstitch` project, run:
 ```bash
 uv sync --locked
 uv run gitstitch sync gitstitch
@@ -37,16 +38,18 @@ uv run gitstitch check gitstitch
 
 > Source checkouts default to `../gitignore` and `../gitattributes`, relative to the manifest.
 > Only `sync` uses the network.
-> Use `--manifest PATH` before the `sync` command to work from another directory.
+> Use `--manifest PATH` before any subcommand to work from another directory.
 
 ### Generate
 
-To write the templates to the target repository, run:
+The `generate` command shows the same diff as `check` for the same project selection. Neither writes files unless `--write` is passed.
+- `generate` exits with status `0` after a successful preview, even if files need updating.
+- `check` exits with status `1` if files need updating, so use it in CI.
+
+To apply the generated files to a project, run:
 ```bash
 uv run gitstitch generate --write gitstitch
 ```
-
-> Omit the project `<target>` name to select every project in the manifest.
 
 ## License
 

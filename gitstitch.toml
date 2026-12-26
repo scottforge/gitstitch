@@ -4,6 +4,49 @@ commit = 'latest'
 [sources.gitignore]
 commit = 'latest'
 
+[gitignore_bundles]
+cursor = [{ path = 'Global/Cursor.gitignore' }]
+eclipse = [{ path = 'Global/Eclipse.gitignore' }]
+emacs = [{ path = 'Global/Emacs.gitignore' }]
+jetbrains = [{ path = 'Global/JetBrains.gitignore' }]
+kate = [{ path = 'Global/Kate.gitignore' }]
+kdevelop4 = [{ path = 'Global/KDevelop4.gitignore' }]
+netbeans = [{ path = 'Global/NetBeans.gitignore' }]
+sublime = [{ heading = 'Sublime Text', path = 'Global/SublimeText.gitignore' }]
+vim = [{ path = 'Global/Vim.gitignore' }]
+
+visual-studio = [{ heading = 'Visual Studio', path = 'VisualStudio.gitignore', remove = [
+    '# VS Code files for those working on multiple tools', '.vscode/*',
+    '!.vscode/settings.json', '!.vscode/tasks.json', '!.vscode/launch.json',
+    '!.vscode/extensions.json', '!.vscode/*.code-snippets',
+    '# Local History for Visual Studio Code', '.history/',
+    '# Built Visual Studio Code Extensions', '*.vsix', '*.msixbundle',
+] }]
+
+vscode = [{ heading = 'Visual Studio Code', path = 'Global/VisualStudioCode.gitignore', remove = [
+        '# Visual Studio Code'
+    ], insert = [
+    { text = '''
+
+# Local History for Visual Studio Code
+.history/
+*.app
+.snapshots/*
+''' }
+], replace = { '!.vscode/settings.json' = '!.vscode/settings.jsonc', '!*.code-workspace' = '*.code-workspace' } }]
+
+zed = [{ path = 'Global/Zed.gitignore', remove = ['# Zed'] }]
+agents = [{ path = 'Global/Agents.gitignore' }]
+oh-my-openagent = [{ heading = 'Oh My OpenAgent', path = 'Global/OhMyOpenAgent.gitignore' }]
+web = [{ path = 'Web.gitattributes', remove = [
+    '# Auto detect',
+    '##   Handle line endings automatically for files detected as',
+    '##   text and leave all files detected as binary untouched.',
+    '##   This will handle all files NOT defined below.',
+    '*                 text=auto',
+] }]
+custom = [{ heading = 'Custom', text = '''# Custom ignore rules can be added below this line''' }]
+
 # General
 
 [profiles.general.gitattributes]
@@ -43,33 +86,24 @@ gitattributes.append_sections = [
 
 [profiles.python]
 extends = 'general'
-path = '../template-python'
 gitattributes.append_sections = [
     { path = 'Python.gitattributes' },
 ]
 gitignore.append_sections = [
-    { path = 'Global/Cursor.gitignore' },
-    { path = 'Global/Eclipse.gitignore' },
-    { path = 'Global/Emacs.gitignore' },
-    { path = 'Global/JetBrains.gitignore' },
-    { path = 'Global/Kate.gitignore' },
-    { path = 'Global/KDevelop4.gitignore' },
-    { heading = 'Sublime Text', path = 'Global/SublimeText.gitignore' },
-    { path = 'Global/Vim.gitignore' },
-    { heading = 'Visual Studio Code', path = 'Global/VisualStudioCode.gitignore', remove = [
-        '# Visual Studio Code'
-    ], replace = { '!.vscode/settings.json' = '!.vscode/settings.jsonc', '!*.code-workspace' = '*.code-workspace' } },
-    { blank_lines_before = 1, text = '''
-# Local History for Visual Studio Code
-.history/
-*.app
-.snapshots/*
-''' },
-    { path = 'Global/Zed.gitignore', remove = ['# Zed'] },
-    { path = 'Global/Agents.gitignore' },
-    { heading = 'Oh My OpenAgent', path = 'Global/OhMyOpenAgent.gitignore' },
+    { use = 'cursor' },
+    { use = 'eclipse' },
+    { use = 'emacs' },
+    { use = 'jetbrains' },
+    { use = 'kate' },
+    { use = 'kdevelop4' },
+    { use = 'sublime' },
+    { use = 'vim' },
+    { use = 'vscode' },
+    { use = 'zed' },
+    { use = 'agents' },
+    { use = 'oh-my-openagent' },
     { path = 'Python.gitignore' },
-    { heading = 'Custom', text = '''# Custom ignore rules can be added below this line''' },
+    { use = 'custom' },
 ]
 
 [profiles.gitstitch]
