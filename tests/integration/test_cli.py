@@ -188,6 +188,8 @@ def test_generate_inserts_after_original_lines_in_manifest_order(workspace: Work
             { after = 2, text = "after-blank\nextra-rule\r\n" },
             { after = 2, text = '' },
             { after = 2, text = 'same-anchor' },
+            { text = 'append-at-end' },
+            { after = '', text = 'also-append-at-end' },
         ]
         """,
     )
@@ -197,7 +199,7 @@ def test_generate_inserts_after_original_lines_in_manifest_order(workspace: Work
     assert result.returncode == 0, result
     assert (workspace.target / ".gitignore").read_bytes() == (
         b"### Upstream\nafter-removal\n\nafter-blank\nextra-rule\nsame-anchor\n"
-        b"*.pyo\nafter-replacement\nlast-rule\n"
+        b"*.pyo\nafter-replacement\nlast-rule\nappend-at-end\nalso-append-at-end\n"
     )
 
 

@@ -29,7 +29,7 @@ class SectionConfig:
     text: str | None
     overrides: tuple[tuple[str, str | None], ...]
     blank_lines_before: int = 2
-    insertions: tuple[tuple[int, str], ...] = ()
+    insertions: tuple[tuple[int | None, str], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -323,15 +323,20 @@ def _parse_overrides(table: _Table, where: str) -> tuple[tuple[str, str | None],
     return tuple(overrides)
 
 
-def _parse_insertions(raw: object, where: str) -> tuple[tuple[int, str], ...]:
+def _parse_insertions(raw: object, where: str) -> tuple[tuple[int | None, str], ...]:
     if not isinstance(raw, list):
         raise ManifestError(where, "expected an array of tables")
-    insertions: list[tuple[int, str]] = []
+    insertions: list[tuple[int | None, str]] = []
     for index, item in enumerate(raw):
         location = f"{where}[{index}]"
         entry = _table(item, location)
         _keys(entry, {"after", "text"}, location)
-        after = _integer(entry.get("after"), f"{location}.after", 1)
+        raw_after = entry.get("after")
+        after = (
+            None
+            if raw_after is None or (isinstance(raw_after, str) and not raw_after)
+            else _integer(raw_after, f"{location}.after", 1)
+        )
         text = _string(entry.get("text"), f"{location}.text")
         insertions.append((after, text))
     return tuple(insertions)

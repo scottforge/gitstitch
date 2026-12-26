@@ -13,7 +13,7 @@ class Section:
     upstream_path: str | None = None
     overrides: tuple[tuple[str, str | None], ...] = ()
     blank_lines_before: int = 2
-    insertions: tuple[tuple[int, str], ...] = ()
+    insertions: tuple[tuple[int | None, str], ...] = ()
     header_style: str = "open"
 
 
@@ -66,7 +66,12 @@ def _render_section(section: Section, context: str) -> str:
             raise ValueError(message)
         edits[matches[0]] = replacement
     insertions: defaultdict[int, list[str]] = defaultdict(list)
+    appended: list[str] = []
     for after, inserted in section.insertions:
+        if after is None:
+            if inserted:
+                appended.append(_normalize(inserted).removesuffix("\n"))
+            continue
         if not 1 <= after <= len(original):
             message = f"{context}: insertion anchor {after} is outside the original template"
             raise ValueError(message)
@@ -78,4 +83,5 @@ def _render_section(section: Section, context: str) -> str:
         if edited is not None:
             lines.append(_normalize(edited))
         lines.extend(insertions.get(index, ()))
+    lines.extend(appended)
     return "\n".join(lines).strip("\n")
