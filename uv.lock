@@ -305,7 +305,7 @@ dev = [
     { name = "prek", specifier = ">=0.6.0" },
     { name = "pytest", specifier = ">=9.2.0" },
     { name = "pytest-cov", specifier = ">=7.1.0" },
-    { name = "ruff", specifier = ">=0.17.5" },
+    { name = "ruff", specifier = ">=0.17.7" },
     { name = "twine", specifier = ">=7.0.0" },
     { name = "ty", specifier = ">=1.0.0" },
 ]
